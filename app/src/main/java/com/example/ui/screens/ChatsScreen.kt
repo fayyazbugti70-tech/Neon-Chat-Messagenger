@@ -21,10 +21,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -46,11 +49,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
@@ -850,6 +855,13 @@ fun ChatsScreen(
                                             onLongClick = {
                                                 selectedChatIds = if (thread.id in selectedChatIds) selectedChatIds - thread.id else selectedChatIds + thread.id
                                             },
+                                            onAvatarClick = {
+                                                if (inSelectionMode) {
+                                                    selectedChatIds = if (thread.id in selectedChatIds) selectedChatIds - thread.id else selectedChatIds + thread.id
+                                                } else if (partner != null) {
+                                                    contactPreviewProfile = partner
+                                                }
+                                            },
                                         )
                                     }
                                 }
@@ -1202,51 +1214,230 @@ fun ChatsScreen(
         )
     }
 
-    contactPreviewProfile?.let { p ->
+    contactPreviewProfile?.let { initialProfile ->
+        val p = liveProfiles[initialProfile.resolvedUid] ?: initialProfile
         val isContactBlocked = p.resolvedUid in mutualBlockedUids
         val canSeeDetails = !isContactBlocked && p.isProfileVisibleTo(viewModel.currentUserId, viewModel.isAdmin)
-        AlertDialog(
+        val isOnlineNow = !isContactBlocked && p.isOnlineVisibleTo(viewModel.currentUserId, viewModel.isAdmin)
+        var showInfoExpanded by remember(p.resolvedUid) { mutableStateOf(false) }
+
+        Dialog(
             onDismissRequest = { contactPreviewProfile = null },
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(p.displayName.ifBlank { p.username })
-                    if (!isContactBlocked && p.verified) {
-                        Spacer(Modifier.width(6.dp))
-                        BlueTickBadge(size = 16.dp)
-                    }
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LiveUserAvatar(
-                        db = viewModel.repository.db,
-                        profile = p,
-                        fallbackName = p.displayName.ifBlank { p.username },
-                        size = 56.dp,
-                        showOnlineDot = !isContactBlocked,
-                        viewerUid = viewModel.currentUserId,
-                        isAdminViewer = viewModel.isAdmin,
-                        isMutualBlocked = isContactBlocked,
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null,
+                        onClick = { contactPreviewProfile = null },
                     )
-                    Text("@${p.username}", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-                    if (canSeeDetails && p.bio.isNotBlank()) Text(p.bio, style = MaterialTheme.typography.bodyMedium)
-                    if (isContactBlocked) {
-                        Text(
-                            "Profile hidden because this chat is blocked.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    .padding(horizontal = 18.dp, vertical = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color.White,
+                    shadowElevation = 20.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 360.dp)
+                        .clickable(
+                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
                         )
-                    } else if (!canSeeDetails) {
-                        Text(
-                            "Profile photo and bio are hidden by this user's privacy settings.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        .testTag("profile_list_popup"),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        // Header (#167C52)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF167C52))
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = p.displayName.ifBlank { p.username.ifBlank { "NeonChat User" } },
+                                        color = Color.White,
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (!isContactBlocked && p.verified) {
+                                        Spacer(Modifier.width(6.dp))
+                                        BlueTickBadge(size = 16.dp)
+                                    }
+                                }
+                                if (p.username.isNotBlank()) {
+                                    Text(
+                                        text = "@${p.username}",
+                                        color = Color.White.copy(alpha = 0.9f),
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.25f),
+                            ) {
+                                Text(
+                                    text = if (isOnlineNow) "Online" else "Offline",
+                                    color = Color(0xFFE6F4EE),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+
+                        // Pure Black Square Avatar Stage (#000000) with 78% circular white-ringed avatar
+                        BoxWithConstraints(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(1f)
+                                .background(Color.Black)
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val ringSize = maxWidth.coerceAtMost(maxHeight) * 0.78f
+                            Box(
+                                modifier = Modifier
+                                    .size(ringSize + 18.dp)
+                                    .background(
+                                        brush = Brush.radialGradient(
+                                            colors = listOf(
+                                                Color.White.copy(alpha = 0.16f),
+                                                Color.Transparent,
+                                            )
+                                        ),
+                                        shape = CircleShape,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(ringSize)
+                                        .border(3.dp, Color.White.copy(alpha = 0.92f), CircleShape)
+                                        .padding(3.dp)
+                                        .clip(CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    LiveUserAvatar(
+                                        db = viewModel.repository.db,
+                                        profile = p,
+                                        fallbackName = p.displayName.ifBlank { p.username },
+                                        size = ringSize - 6.dp,
+                                        showOnlineDot = false,
+                                        viewerUid = viewModel.currentUserId,
+                                        isAdminViewer = viewModel.isAdmin,
+                                        isMutualBlocked = isContactBlocked,
+                                    )
+                                }
+                            }
+                        }
+
+                        // Optional inline Info details when user taps Info icon
+                        AnimatedVisibility(visible = showInfoExpanded) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFFF8FAFC))
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                val detailText = when {
+                                    isContactBlocked -> "Profile hidden because this chat is blocked."
+                                    !canSeeDetails -> "Profile photo and bio are hidden by this user's privacy settings."
+                                    p.bio.isNotBlank() -> p.bio
+                                    else -> "No bio added yet."
+                                }
+                                Text(
+                                    text = detailText,
+                                    color = Color(0xFF334155),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+
+                        // Bottom 3-Button Action Bar (#FFFFFF)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color.White)
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    val uid = p.resolvedUid
+                                    contactPreviewProfile = null
+                                    if (uid.isNotBlank()) {
+                                        viewModel.startChatWith(uid, onOpenChat)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("profile_popup_chat_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Chat,
+                                    contentDescription = "Open Chat",
+                                    tint = Color(0xFF167C52),
+                                    modifier = Modifier.size(26.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { showInfoExpanded = !showInfoExpanded },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("profile_popup_info_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Info,
+                                    contentDescription = "Profile Info",
+                                    tint = Color(0xFF167C52),
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    val uid = p.resolvedUid
+                                    contactPreviewProfile = null
+                                    if (uid.isNotBlank()) {
+                                        viewModel.setBlockState(uid, !isContactBlocked)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("profile_popup_block_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Block,
+                                    contentDescription = if (isContactBlocked) "Unblock User" else "Block User",
+                                    tint = Color(0xFFC62828),
+                                    modifier = Modifier.size(26.dp),
+                                )
+                            }
+                        }
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { contactPreviewProfile = null }) { Text("Close") } },
-        )
+            }
+        }
     }
 
 }
@@ -1270,6 +1461,7 @@ private fun ChatThreadRow(
     draftText: String?,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onAvatarClick: () -> Unit = {},
 ) {
     val isTyping = !isBlocked && thread.typingUid.isNotBlank() && thread.typingUid != myUid
     val hasUnread = thread.unreadBy == myUid && thread.unreadCount > 0L
@@ -1292,7 +1484,13 @@ private fun ChatThreadRow(
             .testTag("chat_row_${thread.id}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(modifier = Modifier.size(54.dp)) {
+        Box(
+            modifier = Modifier
+                .size(54.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onAvatarClick)
+                .testTag("chat_avatar_${thread.id}"),
+        ) {
             LiveUserAvatar(
                 db = db,
                 profile = partner,

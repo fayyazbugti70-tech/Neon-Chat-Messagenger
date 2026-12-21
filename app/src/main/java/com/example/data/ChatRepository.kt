@@ -43,6 +43,71 @@ class ChatRepository(
         return uid
     }
 
+    suspend fun fetchMyProfileFromServer(uid: String): Result<UserProfile?> {
+        return try {
+            val activeUid = requireUserId()
+            check(activeUid == uid) { "Session changed. Please sign in again." }
+            val snap = withTimeout(FIRESTORE_OP_TIMEOUT_MS) {
+                db.collection("users").document(uid).get(Source.SERVER).await()
+            }
+            val profile = if (snap.exists()) {
+                snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?.let { if (it.uid.isBlank()) it.copy(uid = snap.id) else it }
+            } else {
+                null
+            }
+            Result.success(profile)
+        } catch (e: CancellationException) {
+            if (e is TimeoutCancellationException) {
+                Result.failure(IllegalStateException("Network timed out while syncing profile."))
+            } else {
+                throw e
+            }
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, "users/$uid")
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun ensureNotBanned(uid: String, isAdminAccount: Boolean = false) {
+        if (isAdminAccount) return
+        val snap = try {
+            withTimeout(SERVER_PROBE_TIMEOUT_MS) {
+                db.collection("users").document(uid).get(Source.SERVER).await()
+            }
+        } catch (e: CancellationException) {
+            if (e is TimeoutCancellationException) {
+                runCatching { db.collection("users").document(uid).get(Source.DEFAULT).await() }.getOrNull()
+            } else {
+                throw e
+            }
+        } catch (_: Exception) {
+            runCatching { db.collection("users").document(uid).get(Source.DEFAULT).await() }.getOrNull()
+        }
+        if (snap != null && snap.exists() && snap.getBoolean("isBanned") == true) {
+            val reason = snap.getString("banReason").orEmpty().trim()
+                .ifBlank { "Account is banned until unbanned by admin." }
+            throw IllegalStateException("Cannot continue: $reason")
+        }
+    }
+
+    private fun classifyUploadError(e: Exception, fallback: String): String {
+        val code = (e as? FirebaseFirestoreException)?.code?.name.orEmpty().lowercase()
+        val raw = "${code} ${e.message.orEmpty()}".lowercase()
+        return when {
+            raw.contains("banned") -> e.message ?: "Cannot upload: account is banned or signed out."
+            raw.contains("billing") || raw.contains("quota") || raw.contains("resource_exhausted") || raw.contains("resource-exhausted") ->
+                "Upload limit or billing quota reached. Use a clip under 220 KB or configure free Cloudinary in Secrets."
+            raw.contains("project-not-found") || raw.contains("project_not_found") ->
+                "Storage project configuration not found. Check your Firebase or Cloudinary setup."
+            raw.contains("unauthenticated") ->
+                "Session expired. Please sign in with Google again."
+            raw.contains("permission_denied") || raw.contains("permission-denied") ->
+                "Upload blocked by server permissions. Make sure your account is active."
+            else -> e.message?.takeIf { it.isNotBlank() } ?: fallback
+        }
+    }
+
     // --- Profile & Atomic Username Reservation ---
     fun observeMyProfile(uid: String): Flow<UserProfile?> = flow {
         val activeUid = requireUserId()
@@ -121,6 +186,7 @@ class ChatRepository(
         var path = "users"
         return try {
             val uid = requireUserId()
+            ensureNotBanned(uid, isAdminAccount)
             val cleanName = displayName.trim().take(60)
             require(cleanName.isNotEmpty()) { "Display name is required." }
             val usernameErr = validateUsername(rawUsername)
@@ -216,6 +282,7 @@ class ChatRepository(
                             "profileVersion" to 1L,
                             "role" to nextRole,
                             "isBanned" to false,
+                            "profileCompleted" to true,
                             "online" to true,
                             "showOnlineStatus" to true,
                             "profileVisibility" to "everyone",
@@ -243,6 +310,7 @@ class ChatRepository(
                             profileVersion = 1L,
                             role = nextRole,
                             isBanned = false,
+                            profileCompleted = true,
                             online = true,
                         )
                     } else {
@@ -262,6 +330,7 @@ class ChatRepository(
                             put("email", cleanEmail)
                             put("bio", cleanBio)
                             put("profileVersion", nextProfileVer)
+                            put("profileCompleted", true)
                             if (finalAvatarUrl != null) put("avatarUrl", finalAvatarUrl)
                             if (finalMediaPath != null) put("avatarMediaPath", finalMediaPath)
                             if (nextAvatarVersion != null) put("avatarMediaVersion", nextAvatarVersion)
@@ -280,6 +349,7 @@ class ChatRepository(
                             avatarMediaPath = finalMediaPath ?: existingProf.avatarMediaPath,
                             avatarMediaVersion = nextAvatarVersion ?: existingProf.avatarMediaVersion,
                             profileVersion = nextProfileVer,
+                            profileCompleted = true,
                             updatedAt = Timestamp.now(),
                         )
                     }
@@ -411,22 +481,125 @@ class ChatRepository(
     }
 
     // --- Chats & Messages ---
+    private val lastGoodChatsByUid = mutableMapOf<String, List<ChatThread>>()
+
+    private fun parseChatThreadsSafely(snap: com.google.firebase.firestore.QuerySnapshot): List<ChatThread> {
+        return snap.documents.mapNotNull { doc ->
+            runCatching {
+                doc.toObject(ChatThread::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }.getOrNull()
+        }.sortedByDescending { it.lastMessageAt ?: it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+    }
+
+    suspend fun loadChatsWithRetry(
+        uid: String,
+        retries: Int = 3,
+    ): List<ChatThread>? {
+        val activeUid = auth.currentUser?.uid
+        if (activeUid.isNullOrBlank() || activeUid != uid) return lastGoodChatsByUid[uid]
+        for (attempt in 1..retries) {
+            try {
+                val snap = withTimeout(FIRESTORE_OP_TIMEOUT_MS) {
+                    db.collection("chats")
+                        .whereArrayContains("participantIds", uid)
+                        .get(Source.SERVER)
+                        .await()
+                }
+                val chats = parseChatThreadsSafely(snap)
+                lastGoodChatsByUid[uid] = chats
+                return chats
+            } catch (e: CancellationException) {
+                if (e is TimeoutCancellationException) {
+                    kotlinx.coroutines.delay(attempt * 500L)
+                } else {
+                    throw e
+                }
+            } catch (_: Exception) {
+                kotlinx.coroutines.delay(attempt * 500L)
+            }
+        }
+        val cached = runCatching {
+            val cacheSnap = db.collection("chats")
+                .whereArrayContains("participantIds", uid)
+                .get(Source.CACHE)
+                .await()
+            parseChatThreadsSafely(cacheSnap)
+        }.getOrNull()
+        if (cached != null) {
+            lastGoodChatsByUid[uid] = cached
+            return cached
+        }
+        return lastGoodChatsByUid[uid]
+    }
+
     fun observeChats(uid: String): Flow<List<ChatThread>> = flow {
-        val activeUid = requireUserId()
+        var activeUid = auth.currentUser?.uid
+        var authWait = 0
+        while (activeUid.isNullOrBlank() && authWait < 3) {
+            kotlinx.coroutines.delay(250L)
+            activeUid = auth.currentUser?.uid
+            authWait++
+        }
+        if (activeUid.isNullOrBlank()) {
+            throw IllegalStateException("Please sign in with Google first.")
+        }
         check(activeUid == uid)
-        emitAll(
+
+        // Emit cached chats immediately if available so the list never flashes an error
+        val initialCache = runCatching {
             db.collection("chats")
                 .whereArrayContains("participantIds", uid)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(ChatThread::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { it.lastMessageAt ?: it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+                .get(Source.CACHE)
+                .await()
+                .let { parseChatThreadsSafely(it) }
+        }.getOrNull()
+        if (!initialCache.isNullOrEmpty()) {
+            lastGoodChatsByUid[uid] = initialCache
+            emit(initialCache)
+        }
+
+        val maxRetries = 3
+        var attempt = 0
+        while (true) {
+            try {
+                emitAll(
+                    db.collection("chats")
+                        .whereArrayContains("participantIds", uid)
+                        .snapshots()
+                        .map { snap ->
+                            val parsed = parseChatThreadsSafely(snap)
+                            lastGoodChatsByUid[uid] = parsed
+                            parsed
+                        }
+                )
+                break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (error: Exception) {
+                logStreamError(uid, error, OperationType.LIST, "chats")
+                attempt++
+                if (attempt <= maxRetries) {
+                    kotlinx.coroutines.delay(attempt * 500L)
+                    val fallback = loadChatsWithRetry(uid, retries = 1)
+                    if (fallback != null) {
+                        emit(fallback)
+                    }
+                    continue
                 }
-                .catch { error ->
-                    logStreamError(uid, error, OperationType.LIST, "chats")
-                    throw error
+                val fallback = lastGoodChatsByUid[uid] ?: runCatching {
+                    db.collection("chats")
+                        .whereArrayContains("participantIds", uid)
+                        .get(Source.CACHE)
+                        .await()
+                        .let { parseChatThreadsSafely(it) }
+                }.getOrNull()
+                if (fallback != null) {
+                    emit(fallback)
+                    return@flow
                 }
-        )
+                throw error
+            }
+        }
     }
 
     // --- Mutual User Blocking (Synced Across Devices) ---
@@ -1420,6 +1593,7 @@ class ChatRepository(
         val path = "stories"
         return try {
             val uid = requireUserId()
+            ensureNotBanned(uid)
             val cleanText = text.trim().take(300)
             require(cleanText.isNotEmpty()) { "Story text cannot be empty." }
             val expiresAt = Timestamp(Date(System.currentTimeMillis() + STORY_DURATION_MS))
@@ -1440,7 +1614,7 @@ class ChatRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
+            Result.failure(IllegalStateException(classifyUploadError(e, "Failed to post story."), e))
         }
     }
 
@@ -1454,6 +1628,7 @@ class ChatRepository(
         var path = "stories"
         return try {
             val uid = requireUserId()
+            ensureNotBanned(uid)
             val storyRef = db.collection("stories").document()
             path = storyRef.path
             val cloudUrl = ImageCompressor.uploadToCloudinaryIfConfigured(compressedImage).getOrNull()
@@ -1497,7 +1672,7 @@ class ChatRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
+            Result.failure(IllegalStateException(classifyUploadError(e, "Failed to upload story photo."), e))
         }
     }
 
@@ -1511,6 +1686,7 @@ class ChatRepository(
         var path = "stories"
         return try {
             val uid = requireUserId()
+            ensureNotBanned(uid)
             val storyRef = db.collection("stories").document()
             path = storyRef.path
             val cloudResult = ImageCompressor.uploadVideoToCloudinaryIfConfigured(video)
@@ -1561,7 +1737,7 @@ class ChatRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
+            Result.failure(IllegalStateException(classifyUploadError(e, "Failed to post video story."), e))
         }
     }
 
@@ -1713,11 +1889,16 @@ class ChatRepository(
         }
     }
 
-    suspend fun setUserBanned(targetUid: String, banned: Boolean): Result<Unit> {
+    suspend fun setUserBanned(targetUid: String, banned: Boolean, reason: String = ""): Result<Unit> {
         return try {
             requireUserId()
+            val cleanReason = if (banned) reason.trim().take(300) else ""
             db.collection("users").document(targetUid).update(
-                mapOf("isBanned" to banned, "updatedAt" to FieldValue.serverTimestamp())
+                mapOf(
+                    "isBanned" to banned,
+                    "banReason" to cleanReason,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
             ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {

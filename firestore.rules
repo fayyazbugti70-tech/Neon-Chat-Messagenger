@@ -77,6 +77,8 @@ service cloud.firestore {
              (!('avatarMediaVersion' in data) || (data.avatarMediaVersion is int && data.avatarMediaVersion >= 0)) &&
              data.profileVersion is int && data.profileVersion >= 1 &&
              data.isBanned is bool &&
+             (!('banReason' in data) || isBoundedString(data.banReason, 0, 300)) &&
+             (!('profileCompleted' in data) || data.profileCompleted is bool) &&
              (!('verified' in data) || data.verified is bool) &&
              (!('role' in data) || (data.role == 'USER' || data.role == 'ADMIN')) &&
              (!('online' in data) || data.online is bool) &&
@@ -259,7 +261,7 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'uid', 'displayName', 'username', 'usernameLower', 'email', 'bio',
                          'avatarUrl', 'avatarMediaPath', 'avatarMediaVersion', 'profileVersion',
-                         'role', 'isBanned', 'verified', 'online',
+                         'role', 'isBanned', 'verified', 'online', 'profileCompleted',
                          'showOnlineStatus', 'profileVisibility', 'profileMaxAllowed', 'profileAllowedUids',
                          'darkModeEnabled', 'notificationsEnabled',
                          'readReceiptsEnabled', 'lastSeen', 'createdAt', 'updatedAt'
@@ -285,13 +287,13 @@ service cloud.firestore {
                           incoming().diff(existing()).affectedKeys().hasOnly([
                             'uid', 'displayName', 'username', 'usernameLower', 'email', 'bio',
                             'avatarUrl', 'avatarMediaPath', 'avatarMediaVersion', 'profileVersion',
-                            'role', 'isBanned', 'online', 'showOnlineStatus', 'profileVisibility',
+                            'role', 'isBanned', 'online', 'profileCompleted', 'showOnlineStatus', 'profileVisibility',
                             'profileMaxAllowed', 'profileAllowedUids', 'darkModeEnabled',
                             'notificationsEnabled', 'readReceiptsEnabled', 'lastSeen', 'createdAt', 'updatedAt'
                           ])) ||
-                         // Sole Admin can ban/unban or toggle blue-tick verified badge on any user
+                         // Sole Admin can ban/unban (with optional reason) or toggle blue-tick verified badge on any user
                          (isAdmin() &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['isBanned', 'verified', 'updatedAt']))
+                          incoming().diff(existing()).affectedKeys().hasOnly(['isBanned', 'banReason', 'verified', 'updatedAt']))
                        );
 
       allow delete: if isAdmin();

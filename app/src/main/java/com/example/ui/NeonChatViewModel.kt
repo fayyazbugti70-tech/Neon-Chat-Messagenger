@@ -106,12 +106,26 @@ class NeonChatViewModel(
     private var initialInboxLoaded = false
     private val _isAppForeground = MutableStateFlow(true)
     private val deliveredAckKeys = mutableSetOf<String>()
+    private val _bannedState = MutableStateFlow<String?>(null)
+    val bannedState: StateFlow<String?> = _bannedState.asStateFlow()
 
     val myProfileState: StateFlow<UiState<UserProfile?>> = repository.observeMyProfile(currentUserId)
         .map<UserProfile?, UiState<UserProfile?>> { profile ->
             _lastSyncMs.value = System.currentTimeMillis()
             if (profile != null) {
                 profileCache.put(profile)
+                if (profile.isBanned && !isAdmin) {
+                    _bannedState.value = profile.banReason.trim()
+                        .ifBlank { "Account is banned until unbanned by admin." }
+                } else {
+                    _bannedState.value = null
+                }
+                if (profile.profileCompleted ||
+                    profile.displayName.trim().length >= 2 ||
+                    profile.username.isNotBlank()
+                ) {
+                    chatPrefs.markProfileCompleted(true)
+                }
             }
             UiState.Success(profile)
         }
@@ -142,9 +156,12 @@ class NeonChatViewModel(
         mine + theirs
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
+    private val _cachedChats = MutableStateFlow<List<ChatThread>>(emptyList())
+
     private val serverChatsFlow: StateFlow<UiState<List<ChatThread>>> = repository.observeChats(currentUserId)
         .map<List<ChatThread>, UiState<List<ChatThread>>> { threads ->
             _lastSyncMs.value = System.currentTimeMillis()
+            _cachedChats.value = threads
             threads.forEach { thread ->
                 val partner = thread.partnerUid(currentUserId)
                 profileCache.ensureListening(partner)
@@ -183,13 +200,22 @@ class NeonChatViewModel(
             }
             UiState.Success(threads)
         }
-        .catch { err -> emit(UiState.Error(extractFirestoreMessage(unwrapOrRethrow(err), "Failed to load chats"))) }
+        .catch { err ->
+            val realErr = unwrapOrRethrow(err)
+            val fallback = _cachedChats.value
+            if (fallback.isNotEmpty() || _pendingCreatedChats.value.isNotEmpty()) {
+                emit(UiState.Success(fallback))
+            } else {
+                emit(UiState.Error(extractFirestoreMessage(realErr, "Failed to load chats")))
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.Eagerly, UiState.Loading)
 
     val chatsState: StateFlow<UiState<List<ChatThread>>> = combine(
         serverChatsFlow,
         _pendingCreatedChats,
-    ) { serverState, pendingChats ->
+        _cachedChats,
+    ) { serverState, pendingChats, cachedChats ->
         when (serverState) {
             is UiState.Success -> {
                 val existingIds = serverState.data.map { it.id }.toSet()
@@ -203,10 +229,22 @@ class NeonChatViewModel(
                 }
             }
             is UiState.Loading -> {
-                if (pendingChats.isNotEmpty()) UiState.Success(pendingChats.values.toList())
+                val seed = (pendingChats.values + cachedChats).distinctBy { it.id }
+                if (seed.isNotEmpty()) UiState.Success(seed)
                 else serverState
             }
-            else -> serverState
+            is UiState.Error -> {
+                val seed = (pendingChats.values + cachedChats).distinctBy { it.id }
+                if (seed.isNotEmpty()) {
+                    UiState.Success(
+                        seed.sortedByDescending {
+                            it.lastMessageAt ?: it.updatedAt ?: it.createdAt ?: com.google.firebase.Timestamp(0, 0)
+                        }
+                    )
+                } else {
+                    serverState
+                }
+            }
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, UiState.Loading)
 
@@ -371,7 +409,83 @@ class NeonChatViewModel(
         _isAppForeground.value = true
         _lastSyncMs.value = System.currentTimeMillis()
         profileCache.observeAllUsers(forceRestart = !profileCache.isSynced.value)
+        verifyServerBanAndSetupStatus(silent = true)
         viewModelScope.launch { repository.updatePresence(true) }
+    }
+
+    fun verifyServerBanAndSetupStatus(
+        silent: Boolean = false,
+        onUnbanned: () -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            repository.fetchMyProfileFromServer(currentUserId)
+                .onSuccess { profile ->
+                    _lastSyncMs.value = System.currentTimeMillis()
+                    if (profile == null) {
+                        _bannedState.value = null
+                        if (!silent) _toastEvents.tryEmit("Profile checked — complete setup to continue.")
+                        return@onSuccess
+                    }
+                    profileCache.put(profile)
+                    if (profile.profileCompleted ||
+                        profile.displayName.trim().length >= 2 ||
+                        profile.username.isNotBlank()
+                    ) {
+                        chatPrefs.markProfileCompleted(true)
+                    }
+                    if (profile.isBanned && !isAdmin) {
+                        val reason = profile.banReason.trim()
+                            .ifBlank { "Account is banned until unbanned by admin." }
+                        _bannedState.value = reason
+                        if (!silent) _toastEvents.tryEmit("Account is still banned: $reason")
+                    } else {
+                        val wasBanned = _bannedState.value != null
+                        _bannedState.value = null
+                        if (wasBanned) onUnbanned()
+                        if (!silent) _toastEvents.tryEmit("Account status active!")
+                    }
+                }
+                .onFailure { err ->
+                    if (!silent) {
+                        _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not verify status right now."))
+                    }
+                }
+        }
+    }
+
+    fun refreshMyProfile(
+        onDone: (Result<UserProfile?>) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            profileCache.observeAllUsers(forceRestart = true)
+            val result = repository.fetchMyProfileFromServer(currentUserId)
+            result.onSuccess { profile ->
+                _lastSyncMs.value = System.currentTimeMillis()
+                if (profile != null) {
+                    profileCache.put(profile)
+                    if (profile.profileCompleted ||
+                        profile.displayName.trim().length >= 2 ||
+                        profile.username.isNotBlank()
+                    ) {
+                        chatPrefs.markProfileCompleted(true)
+                    }
+                    if (profile.isBanned && !isAdmin) {
+                        val reason = profile.banReason.trim()
+                            .ifBlank { "Account is banned until unbanned by admin." }
+                        _bannedState.value = reason
+                        _toastEvents.tryEmit("Account banned: $reason")
+                    } else {
+                        _bannedState.value = null
+                        _toastEvents.tryEmit("Profile synced!")
+                    }
+                } else {
+                    _toastEvents.tryEmit("Profile synced!")
+                }
+            }.onFailure { err ->
+                _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not refresh profile."))
+            }
+            onDone(result)
+        }
     }
 
     fun onLifecyclePause() {
@@ -598,6 +712,10 @@ class NeonChatViewModel(
         replyTo: ChatMessage? = null,
         replyToSenderName: String = "",
     ) {
+        if (_bannedState.value != null && !isAdmin) {
+            _toastEvents.tryEmit("Cannot send: account is banned or signed out.")
+            return
+        }
         val partnerUid = chat.partnerUid(currentUserId)
         if (partnerUid in mutualBlockedUids.value) {
             _toastEvents.tryEmit("Blocked: message, photo, or voice note cannot go through")
@@ -747,6 +865,10 @@ class NeonChatViewModel(
     }
 
     fun sendVoiceMessage(chat: ChatThread, voice: RecordedVoiceResult, viewOnce: Boolean) {
+        if (_bannedState.value != null && !isAdmin) {
+            _toastEvents.tryEmit("Cannot send: account is banned or signed out.")
+            return
+        }
         val partnerUid = chat.partnerUid(currentUserId)
         if (partnerUid in mutualBlockedUids.value) {
             _toastEvents.tryEmit("Blocked: message, photo, or voice note cannot go through")
@@ -930,6 +1052,12 @@ class NeonChatViewModel(
         onSuccess: () -> Unit = {},
         onError: (String) -> Unit = {},
     ) {
+        if (_bannedState.value != null && !isAdmin) {
+            val msg = "Cannot update profile: ${_bannedState.value}"
+            _toastEvents.tryEmit(msg)
+            onError(msg)
+            return
+        }
         viewModelScope.launch {
             try {
                 var compressed: CompressedImageResult? = null
@@ -981,6 +1109,10 @@ class NeonChatViewModel(
         audience: String = "CONTACTS",
         onDone: () -> Unit = {},
     ) {
+        if (_bannedState.value != null && !isAdmin) {
+            _toastEvents.tryEmit("Cannot upload: account is banned or signed out.")
+            return
+        }
         viewModelScope.launch {
             repository.postTextStory(text, gradientIndex, audience)
                 .onSuccess { _toastEvents.tryEmit("Story posted!"); onDone() }
@@ -994,14 +1126,23 @@ class NeonChatViewModel(
         rotationDeg: Int = 0,
         cropContain: Boolean = true,
         audience: String = "CONTACTS",
+        onError: (String) -> Unit = {},
         onDone: () -> Unit = {},
     ) {
+        if (_bannedState.value != null && !isAdmin) {
+            val msg = "Cannot upload: account is banned or signed out."
+            onError(msg)
+            _toastEvents.tryEmit(msg)
+            return
+        }
         viewModelScope.launch {
             _uploadProgress.value = "Compressing story photo…"
             val comp = ImageCompressor.compressUri(appContext, uri, MAX_DIM_STORY)
             if (comp.isFailure) {
+                val msg = comp.exceptionOrNull()?.message ?: "Photo compression failed."
                 _uploadProgress.value = null
-                _toastEvents.tryEmit(comp.exceptionOrNull()?.message ?: "Photo compression failed.")
+                onError(msg)
+                _toastEvents.tryEmit(msg)
                 return@launch
             }
             _uploadProgress.value = "Uploading story…"
@@ -1014,7 +1155,11 @@ class NeonChatViewModel(
             )
             _uploadProgress.value = null
             res.onSuccess { _toastEvents.tryEmit("Photo story posted!"); onDone() }
-                .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Failed to post story.")) }
+                .onFailure { err ->
+                    val msg = extractFirestoreMessage(err, err.message ?: "Failed to post story.")
+                    onError(msg)
+                    _toastEvents.tryEmit(msg)
+                }
         }
     }
 
@@ -1027,6 +1172,12 @@ class NeonChatViewModel(
         onError: (String) -> Unit = {},
         onDone: () -> Unit = {},
     ) {
+        if (_bannedState.value != null && !isAdmin) {
+            val msg = "Cannot upload: account is banned or signed out."
+            onError(msg)
+            _toastEvents.tryEmit(msg)
+            return
+        }
         viewModelScope.launch {
             _uploadProgress.value = "Preparing story video…"
             val prep = ImageCompressor.prepareStoryVideo(appContext, uri)
@@ -1202,9 +1353,9 @@ class NeonChatViewModel(
         }
     }
 
-    fun toggleUserBan(targetUid: String, banned: Boolean) {
+    fun toggleUserBan(targetUid: String, banned: Boolean, reason: String = "") {
         viewModelScope.launch {
-            repository.setUserBanned(targetUid, banned)
+            repository.setUserBanned(targetUid, banned, reason)
                 .onSuccess { _toastEvents.tryEmit(if (banned) "User banned & blocked from login/chat" else "User unbanned & restored") }
                 .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Action failed.")) }
         }

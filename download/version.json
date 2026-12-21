@@ -6,8 +6,8 @@
   "tag": "v1.1.0",
   "apkFile": "neon-chat-latest.apk",
   "apkPath": "download/neon-chat-latest.apk",
-  "apkSizeBytes": 29466594,
-  "sha256": "804abd70ff105dc98a4aa5f73075de0dea6d3b8794033048eae17ba734c26cf0",
-  "updatedAt": "2026-12-21T11:49:31Z",
-  "trigger": "feature-release"
+  "apkSizeBytes": 29482978,
+  "sha256": "4b8f41ab1644b779f2c6b75d0a793dad30792d35548b08339f5fe415d482f09a",
+  "updatedAt": "2026-12-21T16:13:18Z",
+  "trigger": "feature-update"
 }

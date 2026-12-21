@@ -872,6 +872,7 @@ fun StoriesScreen(
                         rotationDeg = rotationDeg,
                         cropContain = cropContain,
                         audience = audience,
+                        onError = onError,
                         onDone = {
                             pickedStoryUri = null
                             pickedIsVideo = false

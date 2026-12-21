@@ -61,6 +61,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -117,6 +118,7 @@ fun SettingsScreen(
     var showAppearanceDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var showHelpDialog by remember { mutableStateOf(false) }
+    var isRefreshingProfile by remember { mutableStateOf(false) }
     var notifGranted by remember { mutableStateOf(NeonNotifications.hasNotificationPermission(context)) }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -161,13 +163,25 @@ fun SettingsScreen(
             )
         },
     ) { innerPadding ->
-        LazyColumn(
+        PullToRefreshBox(
+            isRefreshing = isRefreshingProfile,
+            onRefresh = {
+                if (isRefreshingProfile) return@PullToRefreshBox
+                isRefreshingProfile = true
+                viewModel.refreshMyProfile {
+                    isRefreshingProfile = false
+                }
+            },
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 112.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(innerPadding)
+                .testTag("settings_pull_to_refresh"),
         ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 112.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
             if (uploadProgress != null) {
                 item(key = "upload_bar") {
                     Column {
@@ -393,6 +407,7 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
         }
     }
 

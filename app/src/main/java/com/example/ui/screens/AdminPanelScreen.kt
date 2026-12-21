@@ -473,6 +473,7 @@ fun AdminPanelScreen(
     // Real Moderation Popup (Ban/Unban, Blue Tick ✓, Direct Chat, Ignore) - No Email Exposed
     selectedUserForAction?.let { initialUser ->
         val user = liveProfiles[initialUser.resolvedUid] ?: initialUser
+        var banReasonInput by remember(user.resolvedUid) { mutableStateOf(user.banReason) }
         AlertDialog(
             onDismissRequest = { selectedUserForAction = null },
             shape = RoundedCornerShape(18.dp),
@@ -514,9 +515,22 @@ fun AdminPanelScreen(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (!user.isBanned) {
+                        OutlinedTextField(
+                            value = banReasonInput,
+                            onValueChange = { banReasonInput = it.take(300) },
+                            label = { Text("Ban reason (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("admin_ban_reason_input"),
+                        )
+                    }
                     Button(
                         onClick = {
-                            viewModel.toggleUserBan(user.resolvedUid, !user.isBanned)
+                            viewModel.toggleUserBan(
+                                user.resolvedUid,
+                                !user.isBanned,
+                                if (!user.isBanned) banReasonInput.trim() else "",
+                            )
                             selectedUserForAction = null
                         },
                         colors = ButtonDefaults.buttonColors(

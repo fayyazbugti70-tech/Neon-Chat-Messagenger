@@ -277,7 +277,11 @@ object ImageCompressor {
                 val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
                     ?.bufferedReader()?.use { it.readText() }.orEmpty()
                 if (code !in 200..299) {
-                    return@withContext Result.failure(IllegalStateException("Cloudinary upload failed ($code)"))
+                    val detail = runCatching {
+                        JSONObject(body).optJSONObject("error")?.optString("message").orEmpty()
+                    }.getOrDefault("")
+                    val msg = if (detail.isNotBlank()) "Cloudinary upload failed ($code): $detail" else "Cloudinary upload failed ($code)"
+                    return@withContext Result.failure(IllegalStateException(msg))
                 }
                 val secureUrl = JSONObject(body).optString("secure_url")
                 if (secureUrl.isBlank()) {
@@ -374,7 +378,11 @@ object ImageCompressor {
                 val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
                     ?.bufferedReader()?.use { it.readText() }.orEmpty()
                 if (code !in 200..299) {
-                    return@withContext Result.failure(IllegalStateException("Video upload failed ($code)"))
+                    val detail = runCatching {
+                        JSONObject(body).optJSONObject("error")?.optString("message").orEmpty()
+                    }.getOrDefault("")
+                    val msg = if (detail.isNotBlank()) "Video upload failed ($code): $detail" else "Video upload failed ($code)"
+                    return@withContext Result.failure(IllegalStateException(msg))
                 }
                 val secureUrl = JSONObject(body).optString("secure_url")
                 if (secureUrl.isBlank()) {

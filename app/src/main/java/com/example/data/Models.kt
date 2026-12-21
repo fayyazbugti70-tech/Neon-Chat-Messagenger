@@ -31,6 +31,8 @@ data class UserProfile(
     val role: String = "USER",
     @get:PropertyName("isBanned") @PropertyName("isBanned")
     val isBanned: Boolean = false,
+    val banReason: String = "",
+    val profileCompleted: Boolean = false,
     val verified: Boolean = false,
     val online: Boolean = false,
     val showOnlineStatus: Boolean = true,

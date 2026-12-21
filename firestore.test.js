@@ -620,3 +620,66 @@ test("Mutual blocking syncs across participants and blocks messages, media, and 
     })
   );
 });
+
+test("profileCompleted persistence and admin-only banReason rules", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      uid: ALICE_UID,
+      displayName: "Alice",
+      username: "alice_ok",
+      usernameLower: "alice_ok",
+      email: "alice@example.com",
+      isBanned: false,
+      profileCompleted: true,
+      profileVersion: 1,
+      role: "USER",
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Alice cannot set her own banReason or unban/ban herself
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      banReason: "fake",
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Admin can ban with banReason
+  await assertSucceeds(
+    adminDb.collection("users").doc(ALICE_UID).update({
+      isBanned: true,
+      banReason: "Policy violation",
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Alice cannot clear her banReason or isBanned
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      isBanned: false,
+      banReason: "",
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Admin can unban and clear banReason
+  await assertSucceeds(
+    adminDb.collection("users").doc(ALICE_UID).update({
+      isBanned: false,
+      banReason: "",
+      updatedAt: pastDate(100),
+    })
+  );
+});
+

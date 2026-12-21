@@ -97,6 +97,7 @@ import com.example.data.NeonNotifications
 import com.example.data.NetworkMonitor
 import com.example.data.UiState
 import com.example.data.UserProfileCache
+import com.example.data.isSoleAdmin
 import com.example.ui.NeonChatViewModel
 import com.example.ui.screens.AdminPanelScreen
 import com.example.ui.screens.AnnouncementsScreen
@@ -120,6 +121,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.firestoreSettings
 import com.google.firebase.firestore.persistentCacheSettings
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 private object Routes {
@@ -206,8 +208,25 @@ private fun NeonChatRoot(
     }
 
     LaunchedEffect(Unit) {
-        if (auth.currentUser != null) {
-            currentUser = auth.currentUser
+        val existing = auth.currentUser
+        if (existing != null) {
+            val adminUser = isSoleAdmin(existing.email, existing.isEmailVerified)
+            if (!adminUser) {
+                val serverProf = withTimeoutOrNull(2_000L) {
+                    repository.fetchMyProfileFromServer(existing.uid).getOrNull()
+                }
+                if (serverProf?.isBanned == true) {
+                    val reason = serverProf.banReason.trim()
+                        .ifBlank { "Account is banned until unbanned by admin." }
+                    signOut(credentialManager = credentialManager, scope = scope) {
+                        currentUser = null
+                        authError = "Account banned: $reason"
+                        showSplash = false
+                    }
+                    return@LaunchedEffect
+                }
+            }
+            currentUser = existing
             showSplash = false
             return@LaunchedEffect
         }
@@ -246,9 +265,30 @@ private fun NeonChatRoot(
                         context = context,
                         credentialManager = credentialManager,
                         onAuthSuccess = {
-                            isSigningIn = false
-                            authError = null
-                            currentUser = auth.currentUser
+                            val signedUser = auth.currentUser
+                            if (signedUser == null) {
+                                isSigningIn = false
+                                currentUser = null
+                                return@onGoogleSignInClicked
+                            }
+                            scope.launch {
+                                val serverCheck = repository.fetchMyProfileFromServer(signedUser.uid)
+                                val serverProf = serverCheck.getOrNull()
+                                val adminUser = isSoleAdmin(signedUser.email, signedUser.isEmailVerified)
+                                if (serverProf?.isBanned == true && !adminUser) {
+                                    val reason = serverProf.banReason.trim()
+                                        .ifBlank { "Account is banned until unbanned by admin." }
+                                    signOut(credentialManager = credentialManager, scope = scope) {
+                                        currentUser = null
+                                        isSigningIn = false
+                                        authError = "Account banned: $reason"
+                                    }
+                                } else {
+                                    isSigningIn = false
+                                    authError = null
+                                    currentUser = signedUser
+                                }
+                            }
                         },
                         onAuthError = { msg ->
                             isSigningIn = false
@@ -318,13 +358,23 @@ private fun NeonChatRoot(
         }
 
         val myProfileState by vm.myProfileState.collectAsStateWithLifecycle()
+        val bannedReason by vm.bannedState.collectAsStateWithLifecycle()
         val uploadProgress by vm.uploadProgress.collectAsStateWithLifecycle()
         val chatPrefsState by vm.chatPrefsState.collectAsStateWithLifecycle()
         val myProfile = (myProfileState as? UiState.Success)?.data
         val darkTheme = myProfile?.darkModeEnabled ?: false
 
-        LaunchedEffect(myProfile?.id, myProfile?.username) {
-            if (myProfile != null && myProfile.username.isNotBlank()) {
+        LaunchedEffect(user.uid) {
+            vm.verifyServerBanAndSetupStatus(silent = true)
+        }
+
+        val hasCompletedProfileOnServer = myProfile != null && (
+            myProfile.profileCompleted ||
+                myProfile.displayName.trim().length >= 2 ||
+                myProfile.username.isNotBlank()
+        )
+        LaunchedEffect(myProfile?.id, myProfile?.username, myProfile?.displayName, myProfile?.profileCompleted) {
+            if (hasCompletedProfileOnServer) {
                 vm.chatPrefs.markProfileCompleted(true)
             }
         }
@@ -345,62 +395,104 @@ private fun NeonChatRoot(
                 }
             }
 
-            when (val pState = myProfileState) {
-                is UiState.Loading -> {
-                    if (chatPrefsState.hasCompletedProfile) {
-                        NeonChatMainShell(
-                            viewModel = vm,
-                            darkThemeEnabled = darkTheme,
-                            snackbarHostState = snackbarHostState,
-                            deepLinkRoute = deepLinkRoute,
-                            onDeepLinkConsumed = onDeepLinkConsumed,
-                            onSignOut = handleSignOut,
+            val activeBanMessage = bannedReason ?: myProfile?.takeIf { it.isBanned && !vm.isAdmin }?.let {
+                it.banReason.trim().ifBlank { "Account is banned until unbanned by admin." }
+            }
+            if (activeBanMessage != null && !vm.isAdmin) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                        .systemBarsPadding()
+                        .padding(28.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Block,
+                            contentDescription = "Account suspended",
+                            tint = DangerRed,
+                            modifier = Modifier.size(56.dp),
                         )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(MaterialTheme.colorScheme.background),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator(color = NeonCyan)
-                        }
+                        Text("Your ID is banned", style = MaterialTheme.typography.headlineMedium, color = DangerRed)
+                        Text(
+                            activeBanMessage,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = { vm.verifyServerBanAndSetupStatus(silent = false) },
+                            modifier = Modifier.testTag("ban_check_status_button"),
+                        ) { Text("Check Status") }
+                        Button(
+                            onClick = handleSignOut,
+                            modifier = Modifier.testTag("ban_sign_out_button"),
+                        ) { Text("Sign Out") }
                     }
                 }
-                is UiState.Error -> {
-                    if (chatPrefsState.hasCompletedProfile) {
-                        NeonChatMainShell(
-                            viewModel = vm,
-                            darkThemeEnabled = darkTheme,
-                            snackbarHostState = snackbarHostState,
-                            deepLinkRoute = deepLinkRoute,
-                            onDeepLinkConsumed = onDeepLinkConsumed,
-                            onSignOut = handleSignOut,
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(MaterialTheme.colorScheme.background)
-                                .systemBarsPadding()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+            } else {
+                when (val pState = myProfileState) {
+                    is UiState.Loading -> {
+                        if (chatPrefsState.hasCompletedProfile) {
+                            NeonChatMainShell(
+                                viewModel = vm,
+                                darkThemeEnabled = darkTheme,
+                                snackbarHostState = snackbarHostState,
+                                deepLinkRoute = deepLinkRoute,
+                                onDeepLinkConsumed = onDeepLinkConsumed,
+                                onSignOut = handleSignOut,
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.background),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Text(pState.message, color = DangerRed, textAlign = TextAlign.Center)
-                                Button(onClick = { vm.ensureProfileSynced(user.uid) }) { Text("Retry") }
-                                Button(onClick = handleSignOut) { Text("Sign Out") }
+                                CircularProgressIndicator(color = NeonCyan)
                             }
                         }
                     }
-                }
-                is UiState.Success -> {
-                    val profile = pState.data
-                    when {
-                        profile == null && !chatPrefsState.hasCompletedProfile -> {
+                    is UiState.Error -> {
+                        if (chatPrefsState.hasCompletedProfile) {
+                            NeonChatMainShell(
+                                viewModel = vm,
+                                darkThemeEnabled = darkTheme,
+                                snackbarHostState = snackbarHostState,
+                                deepLinkRoute = deepLinkRoute,
+                                onDeepLinkConsumed = onDeepLinkConsumed,
+                                onSignOut = handleSignOut,
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.background)
+                                    .systemBarsPadding()
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Text(pState.message, color = DangerRed, textAlign = TextAlign.Center)
+                                    Button(onClick = { vm.verifyServerBanAndSetupStatus(silent = false) }) { Text("Retry") }
+                                    Button(onClick = handleSignOut) { Text("Sign Out") }
+                                }
+                            }
+                        }
+                    }
+                    is UiState.Success -> {
+                        val profile = pState.data
+                        val needsSetup = !chatPrefsState.hasCompletedProfile &&
+                            (profile == null || (!profile.profileCompleted && profile.displayName.trim().length < 2 && profile.username.isBlank()))
+                        if (needsSetup) {
                             Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) { _ ->
                                 ProfileOnboardingScreen(
                                     viewModel = vm,
@@ -408,39 +500,7 @@ private fun NeonChatRoot(
                                     onSignOut = handleSignOut,
                                 )
                             }
-                        }
-                        profile?.isBanned == true && !vm.isAdmin -> {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(MaterialTheme.colorScheme.background)
-                                    .systemBarsPadding()
-                                    .padding(28.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Block,
-                                        contentDescription = "Account suspended",
-                                        tint = DangerRed,
-                                        modifier = Modifier.size(56.dp),
-                                    )
-                                    Text("Your ID is banned", style = MaterialTheme.typography.headlineMedium, color = DangerRed)
-                                    Text(
-                                        "Google Sign-In blocked: You are banned from NeonChat by Admin.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        textAlign = TextAlign.Center,
-                                    )
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Button(onClick = handleSignOut) { Text("Sign Out") }
-                                }
-                            }
-                        }
-                        else -> {
+                        } else {
                             NeonChatMainShell(
                                 viewModel = vm,
                                 darkThemeEnabled = darkTheme,
