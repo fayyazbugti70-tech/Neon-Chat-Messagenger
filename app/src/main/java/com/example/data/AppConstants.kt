@@ -113,3 +113,13 @@ fun computeScaledDimensions(width: Int, height: Int, maxDim: Int): Pair<Int, Int
     val ratio = maxDim.toFloat() / largest.toFloat()
     return (width * ratio).toInt().coerceAtLeast(1) to (height * ratio).toInt().coerceAtLeast(1)
 }
+
+fun getDirectApkDownloadUrl(owner: String, repo: String): String {
+    val cleanOwner = owner.trim().trim('/')
+    val cleanRepo = repo.trim().trim('/')
+    require(cleanOwner.isNotEmpty() && cleanRepo.isNotEmpty()) {
+        "GitHub owner and repository name are required."
+    }
+    return "https://github.com/$cleanOwner/$cleanRepo/releases/latest/download/neon-chat-latest.apk"
+}
+

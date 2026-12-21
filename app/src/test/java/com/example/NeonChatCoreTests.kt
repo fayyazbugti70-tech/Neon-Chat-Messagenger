@@ -9,6 +9,7 @@ import com.example.data.buildMediaCacheKey
 import com.example.data.buildVersionedUrl
 import com.example.data.computeNextRetryState
 import com.example.data.computeScaledDimensions
+import com.example.data.getDirectApkDownloadUrl
 import com.example.data.isSoleAdmin
 import com.example.data.isStoryActive
 import com.example.data.isStorySeenByUser
@@ -127,5 +128,13 @@ class NeonChatCoreTests {
         assertTrue(isStoryActive(Timestamp(Date(now + STORY_DURATION_MS)), now))
         assertFalse(isStoryActive(Timestamp(Date(now - 5_000L)), now))
         assertTrue(isStoryActive(null, now))
+    }
+
+    @Test
+    fun directApkDownloadUrl_returnsGitHubLatestReleaseAssetUrl() {
+        assertEquals(
+            "https://github.com/fayyaz/neon-chat/releases/latest/download/neon-chat-latest.apk",
+            getDirectApkDownloadUrl(" fayyaz ", "/neon-chat/"),
+        )
     }
 }

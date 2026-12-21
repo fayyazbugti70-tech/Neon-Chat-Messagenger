@@ -835,7 +835,6 @@ class ChatRepository(
             }
             msgRef.set(msgPayload).await()
 
-            val partnerUid = participantIds.firstOrNull { it != uid }.orEmpty()
             val preview = when {
                 viewOnce && compressedImage != null -> "① 1-Seen Photo"
                 viewOnce -> "① 1-Seen Message"
@@ -1027,7 +1026,6 @@ class ChatRepository(
             }
             msgRef.set(payload).await()
 
-            val partnerUid = participantIds.firstOrNull { it != uid }.orEmpty()
             val durLabel = formatVoiceDuration(voice.durationSec)
             val voicePreview = if (viewOnce) "① 1-Seen Voice ($durLabel)" else "Voice message ($durLabel)"
             path = "chats/$chatId"
