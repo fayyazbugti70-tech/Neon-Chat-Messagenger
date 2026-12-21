@@ -1,0 +1,1269 @@
+package com.example.ui
+
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.AdminReport
+import com.example.data.Announcement
+import com.example.data.AppBanner
+import com.example.data.BlockRecord
+import com.example.data.ChatMessage
+import com.example.data.ChatPrefs
+import com.example.data.ChatPrefsSnapshot
+import com.example.data.ChatRepository
+import com.example.data.ChatThread
+import com.example.data.CompressedImageResult
+import com.example.data.ConnectionState
+import com.example.data.DiagnosticsSnapshot
+import com.example.data.ImageCompressor
+import com.example.data.MAX_DIM_AVATAR
+import com.example.data.MAX_DIM_BANNER
+import com.example.data.MAX_DIM_CHAT_IMAGE
+import com.example.data.MAX_DIM_STORY
+import com.example.data.NeonNotifications
+import com.example.data.NetworkMonitor
+import com.example.data.RecordedVoiceResult
+import com.example.data.StoryItem
+import com.example.data.StoryViewer
+import com.example.data.UiState
+import com.example.data.UserProfile
+import com.example.data.UserProfileCache
+import com.example.data.computeNextRetryState
+import com.example.data.extractFirestoreMessage
+import com.example.data.isSoleAdmin
+import com.example.data.mergeMessagesWithDedup
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.messaging.FirebaseMessaging
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class NeonChatViewModel(
+    val repository: ChatRepository,
+    val profileCache: UserProfileCache,
+    private val networkMonitor: NetworkMonitor,
+    val currentUserId: String,
+    val currentUserEmail: String,
+    val currentEmailVerified: Boolean,
+    val initialDisplayName: String,
+    private val appContext: Context,
+    private val databaseId: String,
+    private val projectId: String,
+) : ViewModel() {
+
+    val isAdmin: Boolean = isSoleAdmin(currentUserEmail, currentEmailVerified)
+
+    val connectionState: StateFlow<ConnectionState> = networkMonitor.connectionState
+    val liveProfiles: StateFlow<Map<String, UserProfile>> = profileCache.profiles
+    val isProfilesSynced: StateFlow<Boolean> = profileCache.isSynced
+    val profileSyncError: StateFlow<String?> = profileCache.syncError
+    val chatPrefs: ChatPrefs = ChatPrefs(appContext, currentUserId)
+    val chatPrefsState: StateFlow<ChatPrefsSnapshot> = chatPrefs.state
+
+    private val _activeChatId = MutableStateFlow<String?>(null)
+    val activeChatId: StateFlow<String?> = _activeChatId.asStateFlow()
+
+    private val _activeStoryId = MutableStateFlow<String?>(null)
+    private val _pendingCreatedChats = MutableStateFlow<Map<String, ChatThread>>(emptyMap())
+    private val _pendingMessagesByChat = MutableStateFlow<Map<String, List<ChatMessage>>>(emptyMap())
+    private val _seenStoryIds = MutableStateFlow<Set<String>>(emptySet())
+    val seenStoryIds: StateFlow<Set<String>> = _seenStoryIds.asStateFlow()
+    private val _locallyOpenedViewOnceIds = MutableStateFlow<Set<String>>(emptySet())
+    val locallyOpenedViewOnceIds: StateFlow<Set<String>> = _locallyOpenedViewOnceIds.asStateFlow()
+
+    private val _lastSyncMs = MutableStateFlow(System.currentTimeMillis())
+    private val _fcmStatus = MutableStateFlow("Registering…")
+    private val _fcmTokenPreview = MutableStateFlow("")
+    private val _uploadProgress = MutableStateFlow<String?>(null)
+    val uploadProgress: StateFlow<String?> = _uploadProgress.asStateFlow()
+
+    private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val toastEvents = _toastEvents.asSharedFlow()
+
+    private var lastKnownChatIds = setOf<String>()
+    private var initialChatsLoaded = false
+    private var lastKnownAnnouncementIds = setOf<String>()
+    private var initialAnnouncementsLoaded = false
+    private var lastKnownReportIds = setOf<String>()
+    private var initialInboxLoaded = false
+    private val _isAppForeground = MutableStateFlow(true)
+    private val deliveredAckKeys = mutableSetOf<String>()
+
+    val myProfileState: StateFlow<UiState<UserProfile?>> = repository.observeMyProfile(currentUserId)
+        .map<UserProfile?, UiState<UserProfile?>> { profile ->
+            _lastSyncMs.value = System.currentTimeMillis()
+            if (profile != null) {
+                profileCache.put(profile)
+            }
+            UiState.Success(profile)
+        }
+        .catch { err -> emit(UiState.Error(extractFirestoreMessage(unwrapOrRethrow(err), "Failed to load profile"))) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, UiState.Loading)
+
+    val blocksState: StateFlow<List<BlockRecord>> = repository.observeBlocks(currentUserId)
+        .catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val iBlockedUids: StateFlow<Set<String>> = blocksState
+        .map { list ->
+            list.filter { it.blockerUid == currentUserId }
+                .mapNotNull { it.blockedUid.takeIf(String::isNotBlank) }
+                .toSet()
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    val blockedByUids: StateFlow<Set<String>> = blocksState
+        .map { list ->
+            list.filter { it.blockedUid == currentUserId }
+                .mapNotNull { it.blockerUid.takeIf(String::isNotBlank) }
+                .toSet()
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    val mutualBlockedUids: StateFlow<Set<String>> = combine(iBlockedUids, blockedByUids) { mine, theirs ->
+        mine + theirs
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    private val serverChatsFlow: StateFlow<UiState<List<ChatThread>>> = repository.observeChats(currentUserId)
+        .map<List<ChatThread>, UiState<List<ChatThread>>> { threads ->
+            _lastSyncMs.value = System.currentTimeMillis()
+            threads.forEach { thread ->
+                val partner = thread.partnerUid(currentUserId)
+                profileCache.ensureListening(partner)
+                if (_isAppForeground.value &&
+                    thread.lastMessageSenderId.isNotBlank() &&
+                    thread.lastMessageSenderId != currentUserId &&
+                    (thread.lastMessageStatus == "sent" || thread.lastMessageStatus.isBlank()) &&
+                    thread.id != _activeChatId.value
+                ) {
+                    val ackKey = "${thread.id}:${thread.lastMessageAt?.seconds ?: 0L}:${thread.lastMessageText}"
+                    if (deliveredAckKeys.add(ackKey)) {
+                        viewModelScope.launch { repository.markChatDelivered(thread) }
+                    }
+                }
+                if (initialChatsLoaded && thread.unreadBy == currentUserId && thread.unreadCount > 0L) {
+                    val senderName = profileCache.get(thread.lastMessageSenderId)?.displayName ?: "Neon Chat"
+                    if (thread.id != _activeChatId.value && (myProfileState.value as? UiState.Success)?.data?.notificationsEnabled != false) {
+                        NeonNotifications.showNotification(
+                            context = appContext,
+                            channelId = NeonNotifications.CHANNEL_MESSAGES,
+                            title = senderName,
+                            body = thread.lastMessageText.ifBlank { "New message" },
+                            notificationId = thread.id.hashCode(),
+                            deepLinkRoute = "chat/${thread.id}",
+                        )
+                    }
+                }
+            }
+            initialChatsLoaded = true
+            lastKnownChatIds = threads.map { it.id }.toSet()
+            // Prune pending-created chats once confirmed in Firestore snapshot
+            val serverIds = lastKnownChatIds
+            val pendingMap = _pendingCreatedChats.value
+            if (pendingMap.keys.any { it in serverIds }) {
+                _pendingCreatedChats.value = pendingMap.filterKeys { it !in serverIds }
+            }
+            UiState.Success(threads)
+        }
+        .catch { err -> emit(UiState.Error(extractFirestoreMessage(unwrapOrRethrow(err), "Failed to load chats"))) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, UiState.Loading)
+
+    val chatsState: StateFlow<UiState<List<ChatThread>>> = combine(
+        serverChatsFlow,
+        _pendingCreatedChats,
+    ) { serverState, pendingChats ->
+        when (serverState) {
+            is UiState.Success -> {
+                val existingIds = serverState.data.map { it.id }.toSet()
+                val extra = pendingChats.values.filter { it.id !in existingIds }
+                if (extra.isEmpty()) serverState
+                else {
+                    val merged = (extra + serverState.data).sortedByDescending {
+                        it.lastMessageAt ?: it.updatedAt ?: it.createdAt ?: com.google.firebase.Timestamp(0, 0)
+                    }
+                    UiState.Success(merged)
+                }
+            }
+            is UiState.Loading -> {
+                if (pendingChats.isNotEmpty()) UiState.Success(pendingChats.values.toList())
+                else serverState
+            }
+            else -> serverState
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, UiState.Loading)
+
+    val storiesState: StateFlow<UiState<List<StoryItem>>> = repository.observeActiveStories(currentUserId)
+        .map<List<StoryItem>, UiState<List<StoryItem>>> { list ->
+            _lastSyncMs.value = System.currentTimeMillis()
+            list.forEach { profileCache.ensureListening(it.authorId) }
+            // Check persisted seen receipts for each active story
+            viewModelScope.launch {
+                val alreadySeen = mutableSetOf<String>()
+                list.forEach { st ->
+                    if (repository.checkStorySeen(st.id, currentUserId)) alreadySeen.add(st.id)
+                }
+                if (alreadySeen.isNotEmpty()) {
+                    _seenStoryIds.value = _seenStoryIds.value + alreadySeen
+                }
+            }
+            UiState.Success(list)
+        }
+        .catch { err -> emit(UiState.Error(extractFirestoreMessage(unwrapOrRethrow(err), "Failed to load stories"))) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val activeStoryViewers: StateFlow<List<StoryViewer>> = _activeStoryId
+        .flatMapLatest { id ->
+            if (id.isNullOrBlank()) flowOf(emptyList())
+            else repository.observeStoryViewers(id).catch { emit(emptyList()) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val bannerState: StateFlow<AppBanner?> = repository.observeBanner()
+        .catch { emit(null) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    val announcementsState: StateFlow<UiState<List<Announcement>>> = repository.observeAnnouncements()
+        .map<List<Announcement>, UiState<List<Announcement>>> { list ->
+            if (initialAnnouncementsLoaded &&
+                (myProfileState.value as? UiState.Success)?.data?.notificationsEnabled != false
+            ) {
+                list.filter { it.id !in lastKnownAnnouncementIds }.forEach { ann ->
+                    NeonNotifications.showNotification(
+                        context = appContext,
+                        channelId = NeonNotifications.CHANNEL_UPDATES,
+                        title = ann.title.ifBlank { "Neon Chat Announcement" },
+                        body = ann.body,
+                        notificationId = ann.id.hashCode(),
+                        deepLinkRoute = "updates",
+                    )
+                }
+            }
+            initialAnnouncementsLoaded = true
+            lastKnownAnnouncementIds = list.map { it.id }.toSet()
+            UiState.Success(list)
+        }
+        .catch { err -> emit(UiState.Error(extractFirestoreMessage(unwrapOrRethrow(err), "Failed to load announcements"))) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val adminInboxState: StateFlow<UiState<List<AdminReport>>> = if (isAdmin) {
+        repository.observeAdminInbox()
+            .map<List<AdminReport>, UiState<List<AdminReport>>> { list ->
+                if (initialInboxLoaded) {
+                    list.filter { it.id !in lastKnownReportIds && !it.resolved }.forEach { rep ->
+                        NeonNotifications.showNotification(
+                            context = appContext,
+                            channelId = NeonNotifications.CHANNEL_ADMIN,
+                            title = "Admin Alert: ${rep.category}",
+                            body = rep.subject,
+                            notificationId = rep.id.hashCode(),
+                            deepLinkRoute = "admin",
+                        )
+                    }
+                }
+                initialInboxLoaded = true
+                lastKnownReportIds = list.map { it.id }.toSet()
+                UiState.Success(list)
+            }
+            .catch { err -> emit(UiState.Error(extractFirestoreMessage(unwrapOrRethrow(err), "Failed to load admin inbox"))) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+    } else {
+        MutableStateFlow(UiState.Success(emptyList()))
+    }
+
+    private val serverMessagesFlow: StateFlow<UiState<List<ChatMessage>>> = _activeChatId
+        .flatMapLatest { chatId ->
+            if (chatId.isNullOrBlank()) flowOf(UiState.Success(emptyList()))
+            else repository.observeMessages(currentUserId, chatId)
+                .map<List<ChatMessage>, UiState<List<ChatMessage>>> { UiState.Success(it) }
+                .catch { err -> emit(UiState.Error(extractFirestoreMessage(unwrapOrRethrow(err), "Failed to load messages"))) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val messagesState: StateFlow<UiState<List<ChatMessage>>> = combine(
+        _activeChatId,
+        serverMessagesFlow,
+        _pendingMessagesByChat,
+    ) { chatId, serverState, pendingMap ->
+        if (chatId.isNullOrBlank()) return@combine UiState.Success(emptyList())
+        when (serverState) {
+            is UiState.Success -> {
+                val pending = pendingMap[chatId].orEmpty()
+                val merged = mergeMessagesWithDedup(serverState.data, pending)
+                // Clean up pending items that arrived from server
+                val serverIds = serverState.data.map { it.clientTempId }.toSet()
+                if (pending.any { it.clientTempId in serverIds }) {
+                    val remaining = pending.filterNot { it.clientTempId in serverIds }
+                    _pendingMessagesByChat.value = _pendingMessagesByChat.value + (chatId to remaining)
+                }
+                UiState.Success(merged)
+            }
+            else -> serverState
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val diagnosticsState: StateFlow<DiagnosticsSnapshot> = combine(
+        connectionState,
+        _fcmStatus,
+        _fcmTokenPreview,
+        _lastSyncMs,
+    ) { conn, fcm, tokenPrev, syncMs ->
+        DiagnosticsSnapshot(
+            googleEmail = currentUserEmail,
+            emailVerified = currentEmailVerified,
+            databaseId = databaseId,
+            projectId = projectId,
+            connectionState = conn,
+            fcmStatus = fcm,
+            fcmTokenPreview = tokenPrev,
+            lastSyncTimeMs = syncMs,
+            appVersion = "1.0",
+            packageName = appContext.packageName,
+            cloudinaryConfigured = ImageCompressor.isCloudinaryConfigured(),
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DiagnosticsSnapshot())
+
+    init {
+        networkMonitor.start()
+        profileCache.observeAllUsers()
+        NeonNotifications.ensureChannels(appContext)
+        registerFcmToken()
+        // Auto-retry queued failed messages when connectivity returns
+        viewModelScope.launch {
+            connectionState.collect { state ->
+                if (state == ConnectionState.CONNECTED) {
+                    retryAllPendingMessages()
+                    if (_isAppForeground.value) {
+                        repository.updatePresence(true)
+                    }
+                }
+            }
+        }
+        // Keep online presence fresh while active in foreground
+        viewModelScope.launch {
+            while (isActive) {
+                delay(30_000L)
+                if (_isAppForeground.value && connectionState.value == ConnectionState.CONNECTED) {
+                    repository.updatePresence(true)
+                }
+            }
+        }
+    }
+
+    fun onLifecycleResume() {
+        _isAppForeground.value = true
+        _lastSyncMs.value = System.currentTimeMillis()
+        profileCache.observeAllUsers(forceRestart = !profileCache.isSynced.value)
+        viewModelScope.launch { repository.updatePresence(true) }
+    }
+
+    fun onLifecyclePause() {
+        _isAppForeground.value = false
+        repository.setPresenceFireAndForget(false)
+    }
+
+    fun registerFcmToken() {
+        _fcmStatus.value = "Refreshing…"
+        FirebaseMessaging.getInstance().token
+            .addOnSuccessListener { token ->
+                _fcmTokenPreview.value = token.take(16) + "…"
+                _fcmStatus.value = "Registered"
+                val deviceId = NeonNotifications.getStableDeviceId(appContext)
+                viewModelScope.launch { repository.saveDeviceToken(deviceId, token) }
+            }
+            .addOnFailureListener { err ->
+                Log.w("NeonFCM", "Token fetch failed: ${err.message}")
+                _fcmStatus.value = "Unavailable (${err.localizedMessage?.take(30) ?: "offline"})"
+            }
+    }
+
+    fun setActiveChat(chatId: String?) {
+        _activeChatId.value = chatId
+    }
+
+    fun setActiveStory(storyId: String?, markSeen: Boolean = true) {
+        _activeStoryId.value = storyId
+        if (!storyId.isNullOrBlank() && markSeen) {
+            _seenStoryIds.value = _seenStoryIds.value + storyId
+            viewModelScope.launch { repository.markStorySeen(storyId) }
+        }
+    }
+
+    fun ensureProfileSynced(uid: String) {
+        if (uid.isBlank()) return
+        profileCache.ensureListening(uid)
+        viewModelScope.launch {
+            profileCache.refreshUser(uid)
+        }
+    }
+
+    fun setBlockState(targetUid: String, blocked: Boolean) {
+        if (targetUid.isBlank() || targetUid == currentUserId) return
+        viewModelScope.launch {
+            chatPrefs.setBlocked(targetUid, blocked)
+            repository.setBlockState(targetUid, blocked)
+                .onSuccess {
+                    _toastEvents.tryEmit(if (blocked) "Blocked contact" else "Unblocked contact")
+                }
+                .onFailure { err ->
+                    chatPrefs.setBlocked(targetUid, !blocked)
+                    _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not update block status."))
+                }
+        }
+    }
+
+    fun setBlockStateForMany(targetUids: Collection<String>, blocked: Boolean) {
+        val targets = targetUids.filter { it.isNotBlank() && it != currentUserId }.distinct()
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            var anyFailed = false
+            targets.forEach { targetUid ->
+                chatPrefs.setBlocked(targetUid, blocked)
+                val res = repository.setBlockState(targetUid, blocked)
+                if (res.isFailure) {
+                    anyFailed = true
+                    chatPrefs.setBlocked(targetUid, !blocked)
+                }
+            }
+            if (anyFailed) {
+                _toastEvents.tryEmit("Could not update block status for some contacts.")
+            } else {
+                _toastEvents.tryEmit(
+                    if (blocked) {
+                        if (targets.size > 1) "Blocked ${targets.size} contacts" else "Blocked contact"
+                    } else {
+                        if (targets.size > 1) "Unblocked ${targets.size} contacts" else "Unblocked contact"
+                    }
+                )
+            }
+        }
+    }
+
+    fun startChatWith(partnerUid: String, onOpen: (String) -> Unit) {
+        val existingThread = (chatsState.value as? UiState.Success)?.data?.firstOrNull {
+            partnerUid in it.participantIds
+        }
+        if (existingThread == null && partnerUid in mutualBlockedUids.value) {
+            _toastEvents.tryEmit("Blocked: chat cannot be started while blocked.")
+            return
+        }
+        viewModelScope.launch {
+            profileCache.ensureListening(partnerUid)
+            repository.getOrCreateChat(partnerUid)
+                .onSuccess { thread ->
+                    _pendingCreatedChats.value = _pendingCreatedChats.value + (thread.id to thread)
+                    _activeChatId.value = thread.id
+                    launch { profileCache.refreshUser(partnerUid) }
+                    onOpen(thread.id)
+                }
+                .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not start chat.")) }
+        }
+    }
+
+    fun addChatByUsername(
+        rawUsername: String,
+        onOpenChat: (String) -> Unit,
+        onResult: (isError: Boolean, message: String) -> Unit,
+    ) {
+        val clean = rawUsername.trim().removePrefix("@").replace(Regex("\\s+"), "").lowercase()
+        if (clean.isEmpty()) {
+            onResult(true, "Enter a valid username first.")
+            return
+        }
+        val myProfile = (myProfileState.value as? UiState.Success)?.data
+        val selfUsername = myProfile?.usernameLower?.ifBlank {
+            myProfile.username.trim().removePrefix("@").lowercase()
+        }.orEmpty()
+        if (selfUsername.isNotBlank() && clean == selfUsername) {
+            onResult(true, "Cannot add your own account")
+            return
+        }
+        val existingThreads = (chatsState.value as? UiState.Success)?.data.orEmpty()
+        val existingPartnerUids = existingThreads.map { it.partnerUid(currentUserId) }.toSet()
+        val existingChatUsernames = existingPartnerUids.mapNotNull { uid ->
+            profileCache.get(uid)?.let { prof ->
+                prof.usernameLower.ifBlank { prof.username.trim().removePrefix("@").lowercase() }
+            }?.takeIf { it.isNotBlank() }
+        }.toSet()
+        if (clean in existingChatUsernames) {
+            onResult(true, "Already added in chat")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                repository.findUserByUsername(
+                    rawUsername = clean,
+                    cachedProfiles = profileCache.profiles.value.values,
+                )
+                    .onSuccess { found ->
+                        when {
+                            found == null -> onResult(true, "Account not found")
+                            found.resolvedUid == currentUserId -> onResult(true, "Cannot add your own account")
+                            found.resolvedUid in existingPartnerUids -> onResult(true, "Already added in chat")
+                            found.resolvedUid in mutualBlockedUids.value -> onResult(true, "Blocked: cannot add a blocked account")
+                            else -> {
+                                val partnerUid = found.resolvedUid
+                                profileCache.put(found)
+                                profileCache.ensureListening(partnerUid)
+                                repository.getOrCreateChat(partnerUid)
+                                    .onSuccess { thread ->
+                                        _pendingCreatedChats.value = _pendingCreatedChats.value + (thread.id to thread)
+                                        _activeChatId.value = thread.id
+                                        launch { profileCache.refreshUser(partnerUid) }
+                                        onResult(false, "Account verified — chat added!")
+                                        onOpenChat(thread.id)
+                                    }
+                                    .onFailure { err ->
+                                        onResult(true, extractFirestoreMessage(err, "Could not add chat right now. Please try again."))
+                                    }
+                            }
+                        }
+                    }
+                    .onFailure { err ->
+                        onResult(true, extractFirestoreMessage(err, "Could not look up @$clean right now. Try again."))
+                    }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onResult(true, extractFirestoreMessage(e, "Could not add chat right now."))
+            }
+        }
+    }
+
+    fun saveUsernameQuick(
+        rawUsername: String,
+        onStatus: (isError: Boolean, message: String) -> Unit,
+    ) {
+        val clean = com.example.data.normalizeUsername(rawUsername)
+        val validationErr = com.example.data.validateUsername(clean)
+        if (validationErr != null) {
+            onStatus(true, validationErr)
+            return
+        }
+        val currentProfile = (myProfileState.value as? UiState.Success)?.data
+        val safeName = currentProfile?.displayName?.ifBlank { null }
+            ?: initialDisplayName.ifBlank { null }
+            ?: currentUserEmail.substringBefore("@").ifBlank { null }
+            ?: clean
+        val safeBio = currentProfile?.bio.orEmpty()
+
+        viewModelScope.launch {
+            try {
+                val res = repository.claimProfileAtomic(
+                    displayName = safeName,
+                    rawUsername = clean,
+                    bio = safeBio,
+                    email = currentUserEmail,
+                    isAdminAccount = isAdmin,
+                )
+                res.onSuccess { savedProfile ->
+                    chatPrefs.markProfileCompleted(true)
+                    profileCache.putOptimistic(savedProfile)
+                    onStatus(false, "Username @$clean saved & synced live!")
+                }.onFailure { err ->
+                    onStatus(true, extractFirestoreMessage(err, err.message ?: "Could not save @$clean."))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onStatus(true, extractFirestoreMessage(e, errMsgFallback(clean)))
+            }
+        }
+    }
+
+    private fun errMsgFallback(clean: String): String = "Could not save @$clean right now."
+
+    fun sendMessage(
+        chat: ChatThread,
+        text: String,
+        imageUri: Uri? = null,
+        viewOnce: Boolean = false,
+        replyTo: ChatMessage? = null,
+        replyToSenderName: String = "",
+    ) {
+        val partnerUid = chat.partnerUid(currentUserId)
+        if (partnerUid in mutualBlockedUids.value) {
+            _toastEvents.tryEmit("Blocked: message, photo, or voice note cannot go through")
+            return
+        }
+        val tempId = "tmp_${UUID.randomUUID().toString().take(12)}"
+        val replyId = replyTo?.id.orEmpty()
+        val replySnippet = replyTo?.let {
+            when {
+                it.deleted -> "Deleted message"
+                it.viewOnce -> "① 1-Seen message"
+                it.messageType == "IMAGE" && it.text.isBlank() -> "Photo"
+                else -> it.text.take(120)
+            }
+        }.orEmpty()
+        viewModelScope.launch {
+            var compressed: CompressedImageResult? = null
+            if (imageUri != null) {
+                _uploadProgress.value = "Compressing photo…"
+                val compResult = ImageCompressor.compressUri(appContext, imageUri, MAX_DIM_CHAT_IMAGE)
+                if (compResult.isFailure) {
+                    _uploadProgress.value = null
+                    _toastEvents.tryEmit(compResult.exceptionOrNull()?.message ?: "Photo compression failed.")
+                    return@launch
+                }
+                compressed = compResult.getOrNull()
+                _uploadProgress.value = "Sending photo…"
+            }
+
+            val liveSenderName = (myProfileState.value as? UiState.Success)?.data?.displayName?.ifBlank { initialDisplayName }
+                ?: initialDisplayName
+            val pendingMsg = ChatMessage(
+                id = tempId,
+                chatId = chat.id,
+                senderId = currentUserId,
+                senderName = liveSenderName,
+                participantIds = chat.participantIds,
+                text = text.trim(),
+                messageType = if (imageUri != null) "IMAGE" else "TEXT",
+                viewOnce = viewOnce,
+                openedByReceiver = false,
+                replyToId = replyId,
+                replyToText = replySnippet,
+                replyToSenderName = replyToSenderName,
+                clientTempId = tempId,
+                status = "sending",
+                localOrderMs = System.currentTimeMillis(),
+                localPendingMediaBytes = compressed?.bytes,
+            )
+            addOrUpdatePending(chat.id, pendingMsg)
+
+            val result = repository.sendMessage(
+                chatId = chat.id,
+                participantIds = chat.participantIds,
+                text = text,
+                clientTempId = tempId,
+                senderName = liveSenderName,
+                compressedImage = compressed,
+                viewOnce = viewOnce,
+                replyToId = replyId,
+                replyToText = replySnippet,
+                replyToSenderName = replyToSenderName,
+            )
+            _uploadProgress.value = null
+            if (result.isFailure) {
+                val err = result.exceptionOrNull()
+                val errMsg = err?.message.orEmpty()
+                val isBlockedErr = errMsg.contains("Blocked", ignoreCase = true) ||
+                    (err as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                if (isBlockedErr) {
+                    val current = _pendingMessagesByChat.value[chat.id].orEmpty()
+                    _pendingMessagesByChat.value = _pendingMessagesByChat.value +
+                        (chat.id to current.filterNot { it.clientTempId == tempId })
+                    _toastEvents.tryEmit("Blocked: message, photo, or voice note cannot go through")
+                } else {
+                    addOrUpdatePending(chat.id, pendingMsg.copy(status = computeNextRetryState("sending", false)))
+                    _toastEvents.tryEmit("Waiting for internet — tap message to retry.")
+                }
+            }
+        }
+    }
+
+    fun retryMessage(chat: ChatThread, pendingMsg: ChatMessage) {
+        val partnerUid = chat.partnerUid(currentUserId)
+        if (partnerUid in mutualBlockedUids.value) {
+            val current = _pendingMessagesByChat.value[chat.id].orEmpty()
+            _pendingMessagesByChat.value = _pendingMessagesByChat.value +
+                (chat.id to current.filterNot { it.clientTempId == pendingMsg.clientTempId })
+            _toastEvents.tryEmit("Blocked: message, photo, or voice note cannot go through")
+            return
+        }
+        viewModelScope.launch {
+            addOrUpdatePending(chat.id, pendingMsg.copy(status = computeNextRetryState(pendingMsg.status, false)))
+            val result = repository.sendMessage(
+                chatId = chat.id,
+                participantIds = chat.participantIds,
+                text = pendingMsg.text,
+                clientTempId = pendingMsg.clientTempId,
+                senderName = pendingMsg.senderName,
+                compressedImage = null,
+                viewOnce = pendingMsg.viewOnce,
+                replyToId = pendingMsg.replyToId,
+                replyToText = pendingMsg.replyToText,
+                replyToSenderName = pendingMsg.replyToSenderName,
+            )
+            if (result.isFailure) {
+                val err = result.exceptionOrNull()
+                if (err?.message.orEmpty().contains("Blocked", ignoreCase = true) ||
+                    (err as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                ) {
+                    val current = _pendingMessagesByChat.value[chat.id].orEmpty()
+                    _pendingMessagesByChat.value = _pendingMessagesByChat.value +
+                        (chat.id to current.filterNot { it.clientTempId == pendingMsg.clientTempId })
+                    _toastEvents.tryEmit("Blocked: message, photo, or voice note cannot go through")
+                } else {
+                    addOrUpdatePending(chat.id, pendingMsg.copy(status = "failed"))
+                    _toastEvents.tryEmit("Still offline — will retry automatically.")
+                }
+            }
+        }
+    }
+
+    private fun retryAllPendingMessages() {
+        val chats = (chatsState.value as? UiState.Success)?.data ?: return
+        val byId = chats.associateBy { it.id }
+        _pendingMessagesByChat.value.forEach { (chatId, list) ->
+            val chat = byId[chatId] ?: return@forEach
+            list.filter { it.status == "failed" }.forEach { retryMessage(chat, it) }
+        }
+    }
+
+    private fun addOrUpdatePending(chatId: String, msg: ChatMessage) {
+        val current = _pendingMessagesByChat.value[chatId].orEmpty().toMutableList()
+        val idx = current.indexOfFirst { it.clientTempId == msg.clientTempId }
+        if (idx >= 0) current[idx] = msg else current.add(msg)
+        _pendingMessagesByChat.value = _pendingMessagesByChat.value + (chatId to current)
+    }
+
+    fun markChatRead(chat: ChatThread, messages: List<ChatMessage>) {
+        if (!_isAppForeground.value) return
+        val sendReadReceipt = (myProfileState.value as? UiState.Success)?.data?.readReceiptsEnabled != false
+        viewModelScope.launch { repository.markChatReadAndMessagesRead(chat, messages, sendReadReceipt) }
+    }
+
+    fun setTyping(chatId: String, typing: Boolean) {
+        viewModelScope.launch { repository.setTyping(chatId, typing) }
+    }
+
+    fun sendVoiceMessage(chat: ChatThread, voice: RecordedVoiceResult, viewOnce: Boolean) {
+        val partnerUid = chat.partnerUid(currentUserId)
+        if (partnerUid in mutualBlockedUids.value) {
+            _toastEvents.tryEmit("Blocked: message, photo, or voice note cannot go through")
+            return
+        }
+        val tempId = "tmp_v_${UUID.randomUUID().toString().take(10)}"
+        val liveSenderName = (myProfileState.value as? UiState.Success)?.data?.displayName?.ifBlank { initialDisplayName }
+            ?: initialDisplayName
+        viewModelScope.launch {
+            _uploadProgress.value = "Sending voice note…"
+            val res = repository.sendVoiceMessage(
+                chatId = chat.id,
+                participantIds = chat.participantIds,
+                clientTempId = tempId,
+                senderName = liveSenderName,
+                voice = voice,
+                viewOnce = viewOnce,
+            )
+            _uploadProgress.value = null
+            res.onFailure { err ->
+                val msg = if (err.message.orEmpty().contains("Blocked", ignoreCase = true) ||
+                    (err as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                ) {
+                    "Blocked: message, photo, or voice note cannot go through"
+                } else {
+                    extractFirestoreMessage(err, "Failed to send voice note.")
+                }
+                _toastEvents.tryEmit(msg)
+            }
+        }
+    }
+
+    fun markViewOnceOpened(chatId: String, message: ChatMessage) {
+        val msgId = message.id
+        if (msgId.isNotBlank()) {
+            _locallyOpenedViewOnceIds.value = _locallyOpenedViewOnceIds.value + msgId
+        }
+        if (message.mediaDocPath.isNotBlank()) {
+            com.example.data.VoicePlayerHelper.deleteCached(appContext, message.mediaDocPath)
+        }
+        viewModelScope.launch {
+            repository.markViewOnceOpened(chatId, msgId)
+                .onFailure { err ->
+                    _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not sync lock state."))
+                }
+        }
+    }
+
+    fun deleteMessage(chatId: String, messageId: String) {
+        viewModelScope.launch {
+            repository.softDeleteMessage(chatId, messageId)
+                .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not delete message.")) }
+        }
+    }
+
+    fun deleteSelectedMessages(
+        chatId: String,
+        selected: List<ChatMessage>,
+        latestMessageId: String?,
+    ) {
+        val mineIds = selected.filter { it.senderId == currentUserId && it.id.isNotBlank() && !it.id.startsWith("tmp_") }.map { it.id }
+        val otherIds = selected.filter { it.senderId != currentUserId && it.id.isNotBlank() }.map { it.id }
+        viewModelScope.launch {
+            if (mineIds.isNotEmpty()) {
+                val includesLatest = latestMessageId != null && latestMessageId in mineIds
+                repository.softDeleteMessages(chatId, mineIds, updateThreadPreview = includesLatest)
+                    .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not delete message.")) }
+            }
+            if (otherIds.isNotEmpty()) {
+                chatPrefs.hideMessages(otherIds)
+            }
+        }
+    }
+
+    fun editMessage(
+        chatId: String,
+        messageId: String,
+        newText: String,
+        isLatestMessage: Boolean,
+    ) {
+        viewModelScope.launch {
+            repository.editMessage(chatId, messageId, newText, updateThreadPreview = isLatestMessage)
+                .onSuccess { _toastEvents.tryEmit("Message updated") }
+                .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not edit message.")) }
+        }
+    }
+
+    fun toggleStarMessages(chatId: String, selected: List<ChatMessage>) {
+        val ids = selected.filter { !it.deleted && it.id.isNotBlank() && !it.id.startsWith("tmp_") }.map { it.id }
+        if (ids.isEmpty()) return
+        val nextStarred = !selected.all { it.starred }
+        viewModelScope.launch {
+            repository.setMessagesStarred(chatId, ids, nextStarred)
+                .onSuccess { _toastEvents.tryEmit(if (nextStarred) "Starred" else "Unstarred") }
+                .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not update star.")) }
+        }
+    }
+
+    fun togglePinMessages(chatId: String, selected: List<ChatMessage>) {
+        val ids = selected.filter { !it.deleted && it.id.isNotBlank() && !it.id.startsWith("tmp_") }.map { it.id }
+        if (ids.isEmpty()) return
+        val nextPinned = !selected.all { it.pinned }
+        viewModelScope.launch {
+            repository.setMessagesPinned(chatId, ids, nextPinned)
+                .onSuccess { _toastEvents.tryEmit(if (nextPinned) "Pinned message" else "Unpinned message") }
+                .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not update pin.")) }
+        }
+    }
+
+    fun forwardMessagesToChat(targetChat: ChatThread, messages: List<ChatMessage>) {
+        val partnerUid = targetChat.partnerUid(currentUserId)
+        if (partnerUid in mutualBlockedUids.value) {
+            _toastEvents.tryEmit("Blocked: message, photo, or voice note cannot go through")
+            return
+        }
+        val forwardable = messages.filter { !it.deleted && !it.viewOnce && it.text.isNotBlank() }
+        if (forwardable.isEmpty()) {
+            _toastEvents.tryEmit("Only non-1-Seen text messages can be forwarded.")
+            return
+        }
+        viewModelScope.launch {
+            val senderName = (myProfileState.value as? UiState.Success)?.data?.displayName?.ifBlank { initialDisplayName }
+                ?: initialDisplayName
+            forwardable.forEach { msg ->
+                val tempId = "fwd_${UUID.randomUUID().toString().take(10)}"
+                repository.sendMessage(
+                    chatId = targetChat.id,
+                    participantIds = targetChat.participantIds,
+                    text = msg.text,
+                    clientTempId = tempId,
+                    senderName = senderName,
+                )
+            }
+            _toastEvents.tryEmit("Forwarded ${forwardable.size} message(s)")
+        }
+    }
+
+    fun translateMessages(chatId: String, messages: List<ChatMessage>, targetLang: String) {
+        val targets = messages.filter { !it.deleted && !it.viewOnce && it.text.isNotBlank() }
+        if (targets.isEmpty()) {
+            _toastEvents.tryEmit("Nothing translatable in selection.")
+            return
+        }
+        viewModelScope.launch {
+            var anyFailed = false
+            targets.forEach { msg ->
+                val res = repository.translateAndSaveMessage(chatId, msg.id, msg.text, targetLang)
+                if (res.isFailure) anyFailed = true
+            }
+            if (anyFailed) {
+                _toastEvents.tryEmit("Translation failed. Check internet connection.")
+            } else {
+                _toastEvents.tryEmit(if (targetLang == "ur") "Translated to Urdu" else "Translated to English")
+            }
+        }
+    }
+
+    fun showToast(message: String) {
+        _toastEvents.tryEmit(message)
+    }
+
+    fun markChatsUnread(chatIds: Collection<String>) {
+        viewModelScope.launch {
+            chatIds.forEach { repository.markChatUnread(it) }
+            _toastEvents.tryEmit("Marked as unread")
+        }
+    }
+
+    fun clearChats(chatIds: Collection<String>) {
+        viewModelScope.launch {
+            chatIds.forEach { repository.clearMyMessagesInChat(it) }
+            _toastEvents.tryEmit("Chat cleared")
+        }
+    }
+
+    fun saveProfile(
+        displayName: String,
+        rawUsername: String,
+        bio: String,
+        avatarUri: Uri? = null,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            try {
+                var compressed: CompressedImageResult? = null
+                if (avatarUri != null) {
+                    _uploadProgress.value = "Compressing profile photo…"
+                    val res = ImageCompressor.compressUri(appContext, avatarUri, MAX_DIM_AVATAR)
+                    if (res.isFailure) {
+                        val msg = res.exceptionOrNull()?.message ?: "Could not process photo."
+                        _toastEvents.tryEmit(msg)
+                        onError(msg)
+                        return@launch
+                    }
+                    compressed = res.getOrNull()
+                }
+                _uploadProgress.value = "Saving profile…"
+                val result = repository.claimProfileAtomic(
+                    displayName = displayName,
+                    rawUsername = rawUsername,
+                    bio = bio,
+                    email = currentUserEmail,
+                    isAdminAccount = isAdmin,
+                    compressedAvatar = compressed,
+                )
+                result.onSuccess { savedProfile ->
+                    chatPrefs.markProfileCompleted(true)
+                    profileCache.putOptimistic(savedProfile)
+                    _toastEvents.tryEmit("Profile saved & synced live!")
+                    onSuccess()
+                }.onFailure { err ->
+                    val msg = extractFirestoreMessage(err, err.message ?: "Failed to save profile.")
+                    _toastEvents.tryEmit(msg)
+                    onError(msg)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = extractFirestoreMessage(e, e.message ?: "Failed to save profile.")
+                _toastEvents.tryEmit(msg)
+                onError(msg)
+            } finally {
+                _uploadProgress.value = null
+            }
+        }
+    }
+
+    fun postTextStory(
+        text: String,
+        gradientIndex: Int,
+        audience: String = "CONTACTS",
+        onDone: () -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            repository.postTextStory(text, gradientIndex, audience)
+                .onSuccess { _toastEvents.tryEmit("Story posted!"); onDone() }
+                .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Failed to post story.")) }
+        }
+    }
+
+    fun postImageStory(
+        uri: Uri,
+        caption: String,
+        rotationDeg: Int = 0,
+        cropContain: Boolean = true,
+        audience: String = "CONTACTS",
+        onDone: () -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            _uploadProgress.value = "Compressing story photo…"
+            val comp = ImageCompressor.compressUri(appContext, uri, MAX_DIM_STORY)
+            if (comp.isFailure) {
+                _uploadProgress.value = null
+                _toastEvents.tryEmit(comp.exceptionOrNull()?.message ?: "Photo compression failed.")
+                return@launch
+            }
+            _uploadProgress.value = "Uploading story…"
+            val res = repository.postImageStory(
+                caption = caption,
+                compressedImage = comp.getOrThrow(),
+                rotationDeg = rotationDeg,
+                cropContain = cropContain,
+                audience = audience,
+            )
+            _uploadProgress.value = null
+            res.onSuccess { _toastEvents.tryEmit("Photo story posted!"); onDone() }
+                .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Failed to post story.")) }
+        }
+    }
+
+    fun postVideoStory(
+        uri: Uri,
+        caption: String,
+        rotationDeg: Int = 0,
+        cropContain: Boolean = true,
+        audience: String = "CONTACTS",
+        onError: (String) -> Unit = {},
+        onDone: () -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            _uploadProgress.value = "Preparing story video…"
+            val prep = ImageCompressor.prepareStoryVideo(appContext, uri)
+            if (prep.isFailure) {
+                val msg = prep.exceptionOrNull()?.message ?: "Video cannot be uploaded."
+                _uploadProgress.value = null
+                onError(msg)
+                _toastEvents.tryEmit(msg)
+                return@launch
+            }
+            _uploadProgress.value = "Uploading video story…"
+            val res = repository.postVideoStory(
+                caption = caption,
+                video = prep.getOrThrow(),
+                rotationDeg = rotationDeg,
+                cropContain = cropContain,
+                audience = audience,
+            )
+            _uploadProgress.value = null
+            res.onSuccess { _toastEvents.tryEmit("Video story posted!"); onDone() }
+                .onFailure { err ->
+                    val msg = extractFirestoreMessage(err, err.message ?: "Failed to post video story.")
+                    onError(msg)
+                    _toastEvents.tryEmit(msg)
+                }
+        }
+    }
+
+    fun toggleStoryLike(storyId: String, liked: Boolean) {
+        viewModelScope.launch {
+            repository.updateStoryInteraction(storyId = storyId, liked = liked)
+                .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not update like.")) }
+        }
+    }
+
+    fun toggleStoryFollow(storyId: String, followed: Boolean) {
+        viewModelScope.launch {
+            repository.updateStoryInteraction(storyId = storyId, followed = followed)
+                .onSuccess { _toastEvents.tryEmit(if (followed) "Following!" else "Unfollowed") }
+                .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not update follow.")) }
+        }
+    }
+
+    fun sendStorySticker(storyId: String, emoji: String) {
+        viewModelScope.launch {
+            repository.updateStoryInteraction(storyId = storyId, sticker = emoji)
+                .onSuccess { _toastEvents.tryEmit("Sent $emoji reaction") }
+                .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not send reaction.")) }
+        }
+    }
+
+    fun replyToStory(story: StoryItem, replyText: String, onDone: () -> Unit = {}) {
+        if (story.authorId in mutualBlockedUids.value) {
+            _toastEvents.tryEmit("Blocked: message, photo, or voice note cannot go through")
+            return
+        }
+        val clean = replyText.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            repository.updateStoryInteraction(storyId = story.id, lastReply = clean)
+                .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not save reply.")) }
+
+            if (story.authorId != currentUserId) {
+                repository.getOrCreateChat(story.authorId).onSuccess { thread ->
+                    _pendingCreatedChats.value = _pendingCreatedChats.value + (thread.id to thread)
+                    val participants = listOf(currentUserId, story.authorId).sorted()
+                    val senderName = (myProfileState.value as? UiState.Success)?.data?.displayName
+                        ?.ifBlank { initialDisplayName } ?: initialDisplayName
+                    val snippet = if (story.storyType == "TEXT" && story.text.isNotBlank()) {
+                        "Replied to story \"${story.text.take(40)}\": $clean"
+                    } else {
+                        "Replied to your story: $clean"
+                    }
+                    repository.sendMessage(
+                        chatId = thread.id,
+                        participantIds = participants,
+                        text = snippet,
+                        clientTempId = "srep_${UUID.randomUUID().toString().take(10)}",
+                        senderName = senderName,
+                    )
+                }
+            }
+            _toastEvents.tryEmit("Reply sent!")
+            onDone()
+        }
+    }
+
+    fun deleteStory(storyId: String, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            repository.deleteStory(storyId)
+                .onSuccess { _toastEvents.tryEmit("Story deleted"); onDone() }
+                .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not delete story.")) }
+        }
+    }
+
+    fun updateGlobalBanner(
+        title: String,
+        subtitle: String,
+        active: Boolean,
+        imageUrl: String,
+        imageUri: Uri?,
+        onDone: () -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            var compressed: CompressedImageResult? = null
+            if (imageUri != null) {
+                _uploadProgress.value = "Compressing banner…"
+                val comp = ImageCompressor.compressUri(appContext, imageUri, MAX_DIM_BANNER)
+                if (comp.isFailure) {
+                    _uploadProgress.value = null
+                    _toastEvents.tryEmit(comp.exceptionOrNull()?.message ?: "Banner compression failed.")
+                    return@launch
+                }
+                compressed = comp.getOrNull()
+            }
+            _uploadProgress.value = "Syncing banner…"
+            val res = repository.updateBanner(title, subtitle, active, imageUrl, compressed)
+            _uploadProgress.value = null
+            res.onSuccess { _toastEvents.tryEmit("Global banner updated live!"); onDone() }
+                .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not update banner.")) }
+        }
+    }
+
+    fun publishAnnouncement(title: String, body: String, priority: String, onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            repository.publishAnnouncement(title, body, priority)
+                .onSuccess { _toastEvents.tryEmit("Announcement published!"); onDone() }
+                .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Failed to publish.")) }
+        }
+    }
+
+    fun deleteAnnouncement(id: String) {
+        viewModelScope.launch { repository.deleteAnnouncement(id) }
+    }
+
+    fun refreshUsersDirectory() {
+        profileCache.observeAllUsers(forceRestart = true)
+    }
+
+    fun lookupAdminUserByUsername(
+        rawUsername: String,
+        onFound: (UserProfile) -> Unit,
+        onStatus: (isError: Boolean, message: String) -> Unit,
+    ) {
+        val clean = rawUsername.trim().removePrefix("@").lowercase()
+        if (clean.isEmpty()) {
+            onStatus(true, "Enter a @username.")
+            return
+        }
+        viewModelScope.launch {
+            repository.findUserByUsername(
+                rawUsername = clean,
+                includeBanned = true,
+                cachedProfiles = profileCache.profiles.value.values,
+            )
+                .onSuccess { found ->
+                    when {
+                        found == null -> onStatus(true, "No NeonChat user found with @$clean.")
+                        found.resolvedUid == currentUserId ||
+                            found.email.equals(com.example.data.ADMIN_EMAIL, ignoreCase = true) -> {
+                            onStatus(true, "Admin account is hidden from moderation.")
+                        }
+                        else -> {
+                            profileCache.put(found)
+                            onStatus(false, "Loaded @${found.username}")
+                            onFound(found)
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    onStatus(true, extractFirestoreMessage(err, err.message ?: "Lookup failed."))
+                }
+        }
+    }
+
+    fun toggleUserBan(targetUid: String, banned: Boolean) {
+        viewModelScope.launch {
+            repository.setUserBanned(targetUid, banned)
+                .onSuccess { _toastEvents.tryEmit(if (banned) "User banned & blocked from login/chat" else "User unbanned & restored") }
+                .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Action failed.")) }
+        }
+    }
+
+    fun toggleUserVerified(targetUid: String, verified: Boolean) {
+        viewModelScope.launch {
+            repository.setUserVerified(targetUid, verified)
+                .onSuccess { _toastEvents.tryEmit(if (verified) "Blue tick badge added" else "Blue tick badge removed") }
+                .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not update badge.")) }
+        }
+    }
+
+    fun submitReport(category: String, subject: String, details: String, targetUid: String = "", onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            repository.submitReport(category, subject, details, targetUid)
+                .onSuccess { _toastEvents.tryEmit("Sent to Admin Inbox"); onDone() }
+                .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not send report.")) }
+        }
+    }
+
+    fun markReportResolved(reportId: String, resolved: Boolean) {
+        viewModelScope.launch { repository.markReportResolved(reportId, resolved) }
+    }
+
+    fun togglePreference(field: String, enabled: Boolean) {
+        viewModelScope.launch { repository.updatePreference(field, enabled) }
+    }
+
+    fun savePrivacySettings(
+        showOnlineStatus: Boolean,
+        profileVisibility: String,
+        profileMaxAllowed: Long,
+        profileAllowedUids: List<String>,
+    ) {
+        viewModelScope.launch {
+            repository.updatePrivacySettings(
+                showOnlineStatus = showOnlineStatus,
+                profileVisibility = profileVisibility,
+                profileMaxAllowed = profileMaxAllowed,
+                profileAllowedUids = profileAllowedUids,
+            ).onFailure { err ->
+                _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not sync privacy settings."))
+            }
+        }
+    }
+
+    private fun unwrapOrRethrow(error: Throwable): Throwable {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        return firestoreError ?: error
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        repository.setPresenceFireAndForget(false)
+        networkMonitor.stop()
+        profileCache.clear()
+    }
+}

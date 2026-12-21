@@ -1,0 +1,659 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Neon Chat</title>
+  <style>
+    * { box-sizing: border-box; font-family: Arial, sans-serif; -webkit-tap-highlight-color: transparent; }
+    body { margin: 0; background: #0f172a; color: #f8fafc; }
+    .container { max-width: 480px; margin: 0 auto; min-height: 100vh; display: flex; flex-direction: column; position: relative; background: #0f172a; }
+    .hidden { display: none !important; }
+    .card { background: #1e293b; padding: 20px; border-radius: 12px; margin: 24px 16px; }
+    h2, h3 { margin: 0 0 12px; }
+    input[type="email"], input[type="password"], input[type="text"] {
+      width: 100%; padding: 12px; margin: 6px 0; border-radius: 8px;
+      border: 1px solid #334155; background: #0f172a; color: #fff;
+    }
+    button { padding: 10px 12px; border: none; border-radius: 8px; cursor: pointer; font-weight: bold; background: transparent; color: #f8fafc; }
+    .btn-primary { background: #38bdf8; color: #0f172a; width: 100%; margin-top: 8px; }
+    .btn-secondary { background: #334155; color: #f8fafc; width: 100%; margin-top: 8px; }
+
+    /* Topbars & Selection Action Bars */
+    .topbar {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 10px 12px; background: #1e293b; border-bottom: 1px solid #334155;
+      min-height: 56px; position: sticky; top: 0; z-index: 20;
+    }
+    .selection-bar {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 8px 10px; background: #064e3b; color: #ecfdf5;
+      min-height: 56px; position: sticky; top: 0; z-index: 30;
+    }
+    .sel-left, .sel-right { display: flex; align-items: center; gap: 6px; }
+    .icon-btn { font-size: 18px; padding: 6px 8px; border-radius: 50%; color: #f8fafc; }
+    .icon-btn:hover { background: rgba(255,255,255,0.12); }
+
+    /* Popup Menu (like WhatsApp screenshots) */
+    .popup-menu {
+      position: fixed; top: 58px; right: 12px; background: #1e293b;
+      border: 1px solid #334155; border-radius: 14px; min-width: 220px;
+      box-shadow: 0 12px 30px rgba(0,0,0,0.55); z-index: 100; overflow: hidden;
+    }
+    .popup-item {
+      padding: 13px 16px; cursor: pointer; font-size: 15px;
+      display: flex; align-items: center; gap: 10px; color: #f8fafc;
+    }
+    .popup-item:hover { background: #334155; }
+    .popup-item.danger { color: #f87171; }
+    .overlay { position: fixed; inset: 0; z-index: 90; }
+
+    /* Chat List */
+    #usersList { padding: 8px 12px; }
+    .user-item {
+      padding: 12px; background: #1e293b; border-radius: 10px; margin-top: 8px;
+      cursor: pointer; border: 1px solid transparent; display: flex;
+      justify-content: space-between; align-items: center; user-select: none;
+    }
+    .user-item.selected { background: #064e3b; border-color: #10b981; }
+    .badges { display: flex; gap: 6px; font-size: 12px; color: #94a3b8; }
+
+    /* Messages & Full-Width Selection Strip */
+    .messages {
+      flex: 1; overflow-y: auto; padding: 12px 0; display: flex;
+      flex-direction: column; gap: 6px; min-height: 60vh; max-height: 75vh;
+    }
+    .msg-row {
+      width: 100%; padding: 3px 12px; display: flex; flex-direction: column;
+      user-select: none; transition: background 0.15s;
+    }
+    .msg-row.selected { background: rgba(16, 185, 129, 0.28); } /* पूरी सब-पट्टी */
+    .msg {
+      padding: 10px 12px; border-radius: 12px; max-width: 82%; word-wrap: break-word;
+      position: relative;
+    }
+    .msg.me { align-self: flex-end; background: #0284c7; }
+    .msg.them { align-self: flex-start; background: #334155; }
+    .msg.deleted { background: #1e293b; color: #94a3b8; font-style: italic; border: 1px solid #334155; }
+    .msg small { display: block; opacity: 0.8; font-size: 11px; margin-bottom: 3px; }
+    .voice-box { display: flex; flex-direction: column; gap: 6px; }
+    .translate-bar { display: flex; gap: 6px; margin-top: 4px; }
+    .translate-btn {
+      font-size: 11px; padding: 4px 8px; border-radius: 6px;
+      background: rgba(255,255,255,0.15); color: #fff;
+    }
+    .translated-text {
+      font-size: 12px; background: rgba(0,0,0,0.25); padding: 6px 8px;
+      border-radius: 6px; color: #fde047; margin-top: 4px;
+    }
+
+    /* Composer */
+    .composer {
+      display: flex; gap: 6px; align-items: center; padding: 10px;
+      background: #1e293b; border-top: 1px solid #334155;
+      position: sticky; bottom: 0;
+    }
+    .composer input { margin: 0; flex: 1; }
+    .composer .send-btn { background: #22c55e; color: #052e16; border-radius: 50%; width: 42px; height: 42px; }
+    .composer .mic-btn { background: #0ea5e9; color: #fff; border-radius: 50%; width: 42px; height: 42px; }
+    .status { font-size: 13px; color: #94a3b8; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- AUTH VIEW -->
+    <div id="authView" class="card">
+      <h2>Neon Chat</h2>
+      <p class="status">Sign in once. Reopening the app goes straight to your chat list.</p>
+      <input id="emailInput" type="email" placeholder="Email" />
+      <input id="passwordInput" type="password" placeholder="Password (6+ chars)" />
+      <button id="loginBtn" class="btn-primary">Sign In</button>
+      <button id="signupBtn" class="btn-secondary">Create Account (Sign Up)</button>
+      <button id="googleBtn" class="btn-secondary">Continue with Google</button>
+      <div id="authStatus" class="status" style="margin-top:8px;"></div>
+    </div>
+
+    <!-- CHAT LIST VIEW (Screenshot 1) -->
+    <div id="listView" class="hidden">
+      <div id="listTopbar" class="topbar">
+        <div>
+          <strong>Neon Chat</strong>
+          <div id="currentUserLabel" class="status"></div>
+        </div>
+        <button id="logoutBtn" style="color:#f87171;">Sign Out</button>
+      </div>
+
+      <!-- Thin Selection Bar for Chat List -->
+      <div id="chatSelectionBar" class="selection-bar hidden">
+        <div class="sel-left">
+          <button id="cancelChatSelBtn" class="icon-btn">←</button>
+          <strong id="chatSelCount">1</strong>
+        </div>
+        <div class="sel-right">
+          <button id="selPinChatBtn" class="icon-btn" title="Pin">📌</button>
+          <button id="selDeleteChatBtn" class="icon-btn" title="Delete">🗑️</button>
+          <button id="selMuteChatBtn" class="icon-btn" title="Mute">🔕</button>
+          <button id="selChatMenuBtn" class="icon-btn" title="More">⋮</button>
+        </div>
+      </div>
+
+      <div id="usersList"></div>
+    </div>
+
+    <!-- CONVERSATION VIEW (Screenshot 2) -->
+    <div id="chatView" class="hidden" style="flex:1; display:flex; flex-direction:column;">
+      <div id="chatTopbar" class="topbar">
+        <div class="sel-left">
+          <button id="backBtn" class="icon-btn">←</button>
+          <strong id="chatPartnerLabel">Chat</strong>
+        </div>
+      </div>
+
+      <!-- Thin Selection Bar for Messages -->
+      <div id="msgSelectionBar" class="selection-bar hidden">
+        <div class="sel-left">
+          <button id="cancelMsgSelBtn" class="icon-btn">←</button>
+          <strong id="msgSelCount">1</strong>
+        </div>
+        <div class="sel-right">
+          <button id="selReplyMsgBtn" class="icon-btn" title="Reply">↩️</button>
+          <button id="selEditMsgBtn" class="icon-btn" title="Edit">✏️</button>
+          <button id="selDeleteMsgBtn" class="icon-btn" title="Delete for everyone">🗑️</button>
+          <button id="selForwardMsgBtn" class="icon-btn" title="Forward">↪️</button>
+          <button id="selMsgMenuBtn" class="icon-btn" title="More">⋮</button>
+        </div>
+      </div>
+
+      <div id="messagesBox" class="messages"></div>
+
+      <form id="messageForm" class="composer">
+        <input id="messageInput" type="text" placeholder="Message" autocomplete="off" />
+        <button type="button" id="micBtn" class="mic-btn" title="Voice Note">🎤</button>
+        <button type="submit" class="send-btn" title="Send">➤</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Popup Overlay & Menus -->
+  <div id="menuOverlay" class="overlay hidden"></div>
+
+  <!-- Screenshot 1 Popup Menu -->
+  <div id="chatPopupMenu" class="popup-menu hidden">
+    <div class="popup-item" data-chat-action="shortcut">Add chat shortcut</div>
+    <div class="popup-item" data-chat-action="view">View contact</div>
+    <div class="popup-item" data-chat-action="unread">Mark as unread</div>
+    <div class="popup-item" data-chat-action="selectall">Select all</div>
+    <div class="popup-item" data-chat-action="lock">Lock chat</div>
+    <div class="popup-item" data-chat-action="favourite">Add to Favourites</div>
+    <div class="popup-item" data-chat-action="list">Add to list</div>
+    <div class="popup-item danger" data-chat-action="clear">Clear chat</div>
+    <div class="popup-item danger" data-chat-action="block">Block</div>
+  </div>
+
+  <!-- Screenshot 2 Popup Menu -->
+  <div id="msgPopupMenu" class="popup-menu hidden">
+    <div class="popup-item" data-msg-action="verify">Verify security code</div>
+    <div class="popup-item" data-msg-action="star">Star</div>
+    <div class="popup-item" data-msg-action="info">Info</div>
+    <div class="popup-item" data-msg-action="copy">Copy</div>
+    <div class="popup-item" data-msg-action="pin">Pin</div>
+    <div class="popup-item" data-msg-action="translate_en">Translate to English</div>
+    <div class="popup-item" data-msg-action="translate_ur">Translate to Urdu</div>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+    import {
+      getAuth, onAuthStateChanged, signInWithEmailAndPassword,
+      createUserWithEmailAndPassword, GoogleAuthProvider, signInWithPopup, signOut
+    } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+    import {
+      getDatabase, ref, set, push, update, remove, onValue, serverTimestamp
+    } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+    // अपना Firebase config यहाँ डालें
+    const firebaseConfig = {
+      apiKey: "YOUR_API_KEY",
+      authDomain: "YOUR_PROJECT.firebaseapp.com",
+      databaseURL: "https://YOUR_PROJECT-default-rtdb.firebaseio.com",
+      projectId: "YOUR_PROJECT",
+      storageBucket: "YOUR_PROJECT.appspot.com",
+      messagingSenderId: "YOUR_SENDER_ID",
+      appId: "YOUR_APP_ID"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getDatabase(app);
+    const googleProvider = new GoogleAuthProvider();
+
+    // DOM References
+    const authView = document.getElementById("authView");
+    const listView = document.getElementById("listView");
+    const chatView = document.getElementById("chatView");
+    const usersList = document.getElementById("usersList");
+    const messagesBox = document.getElementById("messagesBox");
+    const listTopbar = document.getElementById("listTopbar");
+    const chatSelectionBar = document.getElementById("chatSelectionBar");
+    const chatTopbar = document.getElementById("chatTopbar");
+    const msgSelectionBar = document.getElementById("msgSelectionBar");
+    const menuOverlay = document.getElementById("menuOverlay");
+    const chatPopupMenu = document.getElementById("chatPopupMenu");
+    const msgPopupMenu = document.getElementById("msgPopupMenu");
+
+    let currentUser = null;
+    let activePartner = null;
+    let allUsersCache = [];
+    let userMetaCache = {};
+    let messagesCache = {};
+    let selectedChats = new Set();
+    let selectedMsgs = new Set();
+    let unsubUsers = null, unsubMeta = null, unsubMsgs = null;
+
+    const getChatId = (u1, u2) => [u1, u2].sort().join("_");
+
+    function showScreen(screen) {
+      authView.classList.toggle("hidden", screen !== "auth");
+      listView.classList.toggle("hidden", screen !== "list");
+      chatView.classList.toggle("hidden", screen !== "chat");
+    }
+
+    function closeAllPopups() {
+      menuOverlay.classList.add("hidden");
+      chatPopupMenu.classList.add("hidden");
+      msgPopupMenu.classList.add("hidden");
+    }
+    menuOverlay.addEventListener("click", closeAllPopups);
+
+    function attachLongPress(el, onLongPress, onClick) {
+      let timer;
+      let fired = false;
+      el.addEventListener("touchstart", () => {
+        fired = false;
+        timer = setTimeout(() => { fired = true; onLongPress(); }, 450);
+      });
+      el.addEventListener("touchend", () => clearTimeout(timer));
+      el.addEventListener("touchmove", () => clearTimeout(timer));
+      el.addEventListener("contextmenu", (e) => { e.preventDefault(); onLongPress(); });
+      el.addEventListener("click", () => { if (!fired) onClick(); });
+    }
+
+    // --- AUTH ---
+    async function saveUserProfile(user) {
+      await update(ref(db, `users/${user.uid}`), {
+        uid: user.uid,
+        email: user.email || "No email",
+        name: user.displayName || (user.email ? user.email.split("@")[0] : "User"),
+        lastSeen: Date.now()
+      });
+    }
+
+    document.getElementById("loginBtn").onclick = async () => {
+      try {
+        const cred = await signInWithEmailAndPassword(auth, emailInput.value.trim(), passwordInput.value);
+        await saveUserProfile(cred.user);
+      } catch (e) { authStatus.textContent = e.message; }
+    };
+    document.getElementById("signupBtn").onclick = async () => {
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, emailInput.value.trim(), passwordInput.value);
+        await saveUserProfile(cred.user);
+      } catch (e) { authStatus.textContent = e.message; }
+    };
+    document.getElementById("googleBtn").onclick = async () => {
+      try {
+        const cred = await signInWithPopup(auth, googleProvider);
+        await saveUserProfile(cred.user);
+      } catch (e) { authStatus.textContent = e.message; }
+    };
+    document.getElementById("logoutBtn").onclick = () => signOut(auth);
+    document.getElementById("backBtn").onclick = () => {
+      clearMsgSelection();
+      if (unsubMsgs) unsubMsgs();
+      activePartner = null;
+      showScreen("list");
+    };
+
+    onAuthStateChanged(auth, async (user) => {
+      if (unsubUsers) unsubUsers();
+      if (unsubMeta) unsubMeta();
+      if (unsubMsgs) unsubMsgs();
+      if (!user) { currentUser = null; showScreen("auth"); return; }
+
+      currentUser = user;
+      await saveUserProfile(user);
+      document.getElementById("currentUserLabel").textContent = user.email || user.uid;
+      if (!activePartner) showScreen("list");
+
+      unsubMeta = onValue(ref(db, `userChatMeta/${user.uid}`), (snap) => {
+        userMetaCache = snap.val() || {};
+        renderUsers();
+      });
+
+      unsubUsers = onValue(ref(db, "users"), (snap) => {
+        const data = snap.val() || {};
+        allUsersCache = Object.values(data).filter(u => u.uid !== currentUser.uid);
+        renderUsers();
+      });
+    });
+
+    // --- SCREENSHOT 1: CHAT LIST + SELECTION ---
+    function updateChatSelectionUI() {
+      const hasSel = selectedChats.size > 0;
+      listTopbar.classList.toggle("hidden", hasSel);
+      chatSelectionBar.classList.toggle("hidden", !hasSel);
+      document.getElementById("chatSelCount").textContent = selectedChats.size;
+    }
+
+    function clearChatSelection() {
+      selectedChats.clear();
+      updateChatSelectionUI();
+      renderUsers();
+    }
+    document.getElementById("cancelChatSelBtn").onclick = clearChatSelection;
+
+    function renderUsers() {
+      usersList.innerHTML = "";
+      if (!allUsersCache.length) {
+        usersList.innerHTML = `<p class="status" style="padding:12px;">No other users yet. Sign in on a second device.</p>`;
+        return;
+      }
+      const sorted = [...allUsersCache].sort((a, b) => {
+        const ap = userMetaCache[a.uid]?.pinned ? 1 : 0;
+        const bp = userMetaCache[b.uid]?.pinned ? 1 : 0;
+        return bp - ap;
+      });
+      sorted.forEach(partner => {
+        const meta = userMetaCache[partner.uid] || {};
+        const row = document.createElement("div");
+        row.className = "user-item" + (selectedChats.has(partner.uid) ? " selected" : "");
+        row.innerHTML = `
+          <div>
+            <strong>${escapeHtml(partner.name)}</strong>
+            <div class="status">${meta.blocked ? "Blocked" : escapeHtml(partner.email)}</div>
+          </div>
+          <div class="badges">
+            ${meta.pinned ? "📌" : ""}
+            ${meta.muted ? "🔕" : ""}
+            ${meta.favourite ? "⭐" : ""}
+            ${meta.locked ? "🔒" : ""}
+            ${meta.unread ? "●" : ""}
+          </div>
+        `;
+        attachLongPress(
+          row,
+          () => {
+            selectedChats.add(partner.uid);
+            updateChatSelectionUI();
+            renderUsers();
+          },
+          () => {
+            if (selectedChats.size > 0) {
+              selectedChats.has(partner.uid) ? selectedChats.delete(partner.uid) : selectedChats.add(partner.uid);
+              updateChatSelectionUI();
+              renderUsers();
+            } else {
+              openChat(partner);
+            }
+          }
+        );
+        usersList.appendChild(row);
+      });
+    }
+
+    document.getElementById("selPinChatBtn").onclick = () => batchUpdateChatMeta("pinned", true);
+    document.getElementById("selMuteChatBtn").onclick = () => batchUpdateChatMeta("muted", true);
+    document.getElementById("selDeleteChatBtn").onclick = async () => {
+      for (const uid of selectedChats) {
+        const chatId = getChatId(currentUser.uid, uid);
+        await remove(ref(db, `chats/${chatId}/messages`));
+      }
+      clearChatSelection();
+    };
+    document.getElementById("selChatMenuBtn").onclick = () => {
+      menuOverlay.classList.remove("hidden");
+      chatPopupMenu.classList.remove("hidden");
+    };
+
+    async function batchUpdateChatMeta(key, value) {
+      for (const uid of selectedChats) {
+        await update(ref(db, `userChatMeta/${currentUser.uid}/${uid}`), { [key]: value });
+      }
+      clearChatSelection();
+    }
+
+    chatPopupMenu.addEventListener("click", async (e) => {
+      const action = e.target.dataset.chatAction;
+      if (!action) return;
+      closeAllPopups();
+
+      if (action === "selectall") {
+        allUsersCache.forEach(u => selectedChats.add(u.uid));
+        updateChatSelectionUI(); renderUsers(); return;
+      }
+      if (action === "unread") await batchUpdateChatMeta("unread", true);
+      if (action === "lock") await batchUpdateChatMeta("locked", true);
+      if (action === "favourite") await batchUpdateChatMeta("favourite", true);
+      if (action === "list") await batchUpdateChatMeta("inList", true);
+      if (action === "block") await batchUpdateChatMeta("blocked", true);
+      if (action === "clear") {
+        for (const uid of selectedChats) {
+          await remove(ref(db, `chats/${getChatId(currentUser.uid, uid)}/messages`));
+        }
+        clearChatSelection();
+      }
+      if (action === "shortcut" || action === "view") {
+        alert(`${action === "shortcut" ? "Shortcut added" : "Contact opened"}!`);
+        clearChatSelection();
+      }
+    });
+
+    // --- SCREENSHOT 2: CHAT + MULTI-SELECT + SYNCED DELETE ---
+    function updateMsgSelectionUI() {
+      const hasSel = selectedMsgs.size > 0;
+      chatTopbar.classList.toggle("hidden", hasSel);
+      msgSelectionBar.classList.toggle("hidden", !hasSel);
+      document.getElementById("msgSelCount").textContent = selectedMsgs.size;
+    }
+
+    function clearMsgSelection() {
+      selectedMsgs.clear();
+      updateMsgSelectionUI();
+      renderMessages();
+    }
+    document.getElementById("cancelMsgSelBtn").onclick = clearMsgSelection;
+
+    function openChat(partner) {
+      activePartner = partner;
+      document.getElementById("chatPartnerLabel").textContent = partner.name;
+      clearMsgSelection();
+      showScreen("chat");
+
+      if (unsubMsgs) unsubMsgs();
+      const chatId = getChatId(currentUser.uid, partner.uid);
+      unsubMsgs = onValue(ref(db, `chats/${chatId}/messages`), (snap) => {
+        messagesCache = snap.val() || {};
+        renderMessages();
+      });
+    }
+
+    function renderMessages() {
+      const list = Object.entries(messagesCache)
+        .map(([id, m]) => ({ id, ...m }))
+        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+
+      messagesBox.innerHTML = "";
+      list.forEach(msg => {
+        const row = document.createElement("div");
+        row.className = "msg-row" + (selectedMsgs.has(msg.id) ? " selected" : "");
+
+        const isMe = msg.senderId === currentUser.uid;
+        const bubble = document.createElement("div");
+        bubble.className = `msg ${isMe ? "me" : "them"} ${msg.deleted ? "deleted" : ""}`;
+
+        if (msg.deleted) {
+          bubble.innerHTML = `🚫 ${isMe ? "You deleted this message" : "This message was deleted"}`;
+        } else if (msg.type === "voice") {
+          bubble.innerHTML = `
+            <small>${isMe ? "You" : escapeHtml(activePartner.name)} • Voice Note ${msg.starred ? "⭐" : ""} ${msg.pinned ? "📌" : ""}</small>
+            <div class="voice-box">
+              <div>🎤 ${escapeHtml(msg.text || "Voice message")}</div>
+              <div class="translate-bar">
+                <button class="translate-btn" data-tr-id="${msg.id}" data-lang="en">Translate English</button>
+                <button class="translate-btn" data-tr-id="${msg.id}" data-lang="ur">Translate Urdu</button>
+              </div>
+              ${msg.translation ? `<div class="translated-text">${escapeHtml(msg.translation)}</div>` : ""}
+            </div>
+          `;
+        } else {
+          bubble.innerHTML = `
+            <small>${isMe ? "You" : escapeHtml(activePartner.name)} ${msg.starred ? "⭐" : ""} ${msg.pinned ? "📌" : ""}</small>
+            ${escapeHtml(msg.text)}
+            ${msg.translation ? `<div class="translated-text">${escapeHtml(msg.translation)}</div>` : ""}
+          `;
+        }
+
+        row.appendChild(bubble);
+
+        attachLongPress(
+          row,
+          () => {
+            selectedMsgs.add(msg.id);
+            updateMsgSelectionUI();
+            renderMessages();
+          },
+          () => {
+            if (selectedMsgs.size > 0) {
+              selectedMsgs.has(msg.id) ? selectedMsgs.delete(msg.id) : selectedMsgs.add(msg.id);
+              updateMsgSelectionUI();
+              renderMessages();
+            }
+          }
+        );
+
+        messagesBox.appendChild(row);
+      });
+
+      // Translate button clicks inside voice notes
+      messagesBox.querySelectorAll(".translate-btn").forEach(btn => {
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          translateMessage(btn.dataset.trId, btn.dataset.lang);
+        };
+      });
+
+      messagesBox.scrollTop = messagesBox.scrollHeight;
+    }
+
+    // Synced Delete (दोनों मोबाइल से सिंक होकर डिलीट)
+    document.getElementById("selDeleteMsgBtn").onclick = async () => {
+      const chatId = getChatId(currentUser.uid, activePartner.uid);
+      for (const msgId of selectedMsgs) {
+        await update(ref(db, `chats/${chatId}/messages/${msgId}`), {
+          deleted: true,
+          text: "",
+          translation: ""
+        });
+      }
+      clearMsgSelection();
+    };
+
+    document.getElementById("selMsgMenuBtn").onclick = () => {
+      menuOverlay.classList.remove("hidden");
+      msgPopupMenu.classList.remove("hidden");
+    };
+
+    msgPopupMenu.addEventListener("click", async (e) => {
+      const action = e.target.dataset.msgAction;
+      if (!action) return;
+      closeAllPopups();
+      const chatId = getChatId(currentUser.uid, activePartner.uid);
+
+      if (action === "star") {
+        for (const id of selectedMsgs) await update(ref(db, `chats/${chatId}/messages/${id}`), { starred: true });
+      } else if (action === "pin") {
+        for (const id of selectedMsgs) await update(ref(db, `chats/${chatId}/messages/${id}`), { pinned: true });
+      } else if (action === "copy") {
+        const texts = [...selectedMsgs].map(id => messagesCache[id]?.text || "").filter(Boolean).join("\n");
+        if (texts) navigator.clipboard?.writeText(texts);
+      } else if (action === "info") {
+        alert(`Selected messages: ${selectedMsgs.size}`);
+      } else if (action === "verify") {
+        alert("Security code verified for this chat.");
+      } else if (action === "translate_en") {
+        for (const id of selectedMsgs) await translateMessage(id, "en");
+      } else if (action === "translate_ur") {
+        for (const id of selectedMsgs) await translateMessage(id, "ur");
+      }
+      clearMsgSelection();
+    });
+
+    // Free live translation via MyMemory API (English <-> Urdu)
+    async function translateMessage(msgId, targetLang) {
+      const msg = messagesCache[msgId];
+      if (!msg || !msg.text) return;
+      const chatId = getChatId(currentUser.uid, activePartner.uid);
+      try {
+        const pair = targetLang === "ur" ? "en|ur" : "ur|en";
+        const res = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(msg.text)}&langpair=${pair}`);
+        const data = await res.json();
+        const translated = data?.responseData?.translatedText || msg.text;
+        await update(ref(db, `chats/${chatId}/messages/${msgId}`), {
+          translation: `${targetLang === "ur" ? "Urdu" : "English"}: ${translated}`
+        });
+      } catch {
+        alert("Translation failed. Check internet connection.");
+      }
+    }
+
+    // Send Text Message
+    document.getElementById("messageForm").onsubmit = async (e) => {
+      e.preventDefault();
+      if (!currentUser || !activePartner) return;
+      const input = document.getElementById("messageInput");
+      const text = input.value.trim();
+      if (!text) return;
+      const chatId = getChatId(currentUser.uid, activePartner.uid);
+      await set(push(ref(db, `chats/${chatId}/messages`)), {
+        senderId: currentUser.uid,
+        receiverId: activePartner.uid,
+        type: "text",
+        text,
+        createdAt: Date.now(),
+        serverTime: serverTimestamp()
+      });
+      input.value = "";
+    };
+
+    // Voice Note Input (Speech-to-Text so it can be translated to English/Urdu)
+    document.getElementById("micBtn").onclick = () => {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) {
+        alert("Voice recognition is not supported on this browser.");
+        return;
+      }
+      const recognition = new SR();
+      recognition.lang = "ur-PK"; // Urdu/Hindi/English dictation
+      recognition.start();
+      recognition.onresult = async (event) => {
+        const spokenText = event.results[0][0].transcript;
+        const chatId = getChatId(currentUser.uid, activePartner.uid);
+        await set(push(ref(db, `chats/${chatId}/messages`)), {
+          senderId: currentUser.uid,
+          receiverId: activePartner.uid,
+          type: "voice",
+          text: spokenText,
+          createdAt: Date.now(),
+          serverTime: serverTimestamp()
+        });
+      };
+    };
+
+    function escapeHtml(str) {
+      return String(str)
+        .replaceAll("&", "&amp;").replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#039;");
+    }
+  </script>
+</body>
+</html>

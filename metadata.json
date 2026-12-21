@@ -1,0 +1,6 @@
+{
+  "name": "Neon Chat",
+  "description": "Real-time phone-to-phone chat and 24-hour stories app with Google Sign-In, live profiles, smart photo compression, and Firebase sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

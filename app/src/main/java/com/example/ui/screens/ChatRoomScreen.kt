@@ -1,0 +1,1966 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.speech.RecognizerIntent
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Forward
+import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.EmojiEmotions
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ChatMessage
+import com.example.data.ConnectionState
+import com.example.data.UiState
+import com.example.data.VoicePlayerHelper
+import com.example.data.VoiceRecorderHelper
+import com.example.ui.NeonChatViewModel
+import com.example.ui.components.BlueTickBadge
+import com.example.ui.components.DoodleWallpaperBackground
+import com.example.ui.components.LiveUserAvatar
+import com.example.ui.components.OfflineStatusStrip
+import com.example.ui.components.SendPhotoConfirmChip
+import com.example.ui.components.VersionedRemoteImage
+import com.example.ui.components.ViewOnceMessageChip
+import com.example.ui.components.ViewOnceToggleButton
+import com.example.ui.components.VoiceBubbleContent
+import com.example.ui.components.VoiceRecorderDock
+import com.example.ui.components.WhatsAppGreen
+import com.example.ui.theme.DangerRed
+import com.example.ui.theme.SkyBlue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private val QUICK_EMOJIS = listOf("😊", "😂", "❤️", "🔥", "👍", "🙏", "😍", "🎉", "🤫", "👀")
+private val SELECTION_STRIP_COLOR = Color(0x4710B981)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChatRoomScreen(
+    chatId: String,
+    viewModel: NeonChatViewModel,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.4f
+
+    val chatsState by viewModel.chatsState.collectAsStateWithLifecycle()
+    val messagesState by viewModel.messagesState.collectAsStateWithLifecycle()
+    val myProfileState by viewModel.myProfileState.collectAsStateWithLifecycle()
+    val liveProfiles by viewModel.liveProfiles.collectAsStateWithLifecycle()
+    val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+    val uploadProgress by viewModel.uploadProgress.collectAsStateWithLifecycle()
+    val prefs by viewModel.chatPrefsState.collectAsStateWithLifecycle()
+    val iBlockedUids by viewModel.iBlockedUids.collectAsStateWithLifecycle()
+    val blockedByUids by viewModel.blockedByUids.collectAsStateWithLifecycle()
+    val mutualBlockedUids by viewModel.mutualBlockedUids.collectAsStateWithLifecycle()
+    val locallyOpenedViewOnceIds by viewModel.locallyOpenedViewOnceIds.collectAsStateWithLifecycle()
+
+    val recorder = remember { VoiceRecorderHelper(context) }
+    var isRecording by remember { mutableStateOf(false) }
+    var isPaused by remember { mutableStateOf(false) }
+    var recordSeconds by remember { mutableIntStateOf(0) }
+    var oneSeenEnabled by remember { mutableStateOf(false) }
+    var voiceViewOnce by remember { mutableStateOf(false) }
+    val waveform = remember { mutableStateListOf<Float>() }
+    var playingMsgId by remember { mutableStateOf<String?>(null) }
+
+    var draft by remember(chatId) { mutableStateOf(prefs.drafts[chatId].orEmpty()) }
+    var showEmojiStrip by remember { mutableStateOf(false) }
+    var pendingPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedMessageKeys by remember(chatId) { mutableStateOf<Set<String>>(emptySet()) }
+    var showSelectionMenu by remember { mutableStateOf(false) }
+    var replyingToMessage by remember(chatId) { mutableStateOf<ChatMessage?>(null) }
+    var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var infoMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var showForwardDialog by remember { mutableStateOf(false) }
+    var showVerifyCodeDialog by remember { mutableStateOf(false) }
+    var activeViewOnceMsg by remember { mutableStateOf<ChatMessage?>(null) }
+    var reportMessageTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showPrivacyNoticeDialog by remember { mutableStateOf(false) }
+
+    val speechLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+                .orEmpty()
+            if (spoken.isNotBlank()) {
+                draft = if (draft.isBlank()) spoken.take(1500) else "${draft.trimEnd()} $spoken".take(1500)
+                showEmojiStrip = false
+            }
+        }
+    }
+
+    BackHandler {
+        if (activeViewOnceMsg != null) {
+            val target = activeViewOnceMsg
+            VoicePlayerHelper.stop()
+            activeViewOnceMsg = null
+            if (target != null) viewModel.markViewOnceOpened(chatId, target)
+        } else if (selectedMessageKeys.isNotEmpty()) {
+            selectedMessageKeys = emptySet()
+            showSelectionMenu = false
+        } else if (replyingToMessage != null) {
+            replyingToMessage = null
+        } else if (isRecording) {
+            recorder.cancel()
+            isRecording = false
+        } else {
+            viewModel.chatPrefs.saveDraft(chatId, draft)
+            onBack()
+        }
+    }
+
+    LaunchedEffect(chatId) { viewModel.setActiveChat(chatId) }
+    DisposableEffect(chatId) {
+        onDispose {
+            viewModel.chatPrefs.saveDraft(chatId, draft)
+            viewModel.setTyping(chatId, false)
+            viewModel.setActiveChat(null)
+            recorder.cancel()
+            VoicePlayerHelper.stop()
+        }
+    }
+
+    LaunchedEffect(isRecording, isPaused) {
+        if (isRecording && !isPaused) {
+            var tick = 0
+            while (isRecording && !isPaused) {
+                waveform.add(recorder.readAmplitudeNormalized())
+                delay(180)
+                tick += 180
+                if (tick >= 1000) {
+                    recordSeconds++
+                    tick = 0
+                    if (recordSeconds >= 60) {
+                        isPaused = true
+                        recorder.pause()
+                    }
+                }
+            }
+        }
+    }
+
+    val startVoiceRecording: () -> Unit = {
+        waveform.clear()
+        recordSeconds = 0
+        isPaused = false
+        voiceViewOnce = oneSeenEnabled
+        showEmojiStrip = false
+        recorder.start().onSuccess { isRecording = true }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) startVoiceRecording()
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri -> if (uri != null) pendingPhotoUri = uri }
+
+    val currentChat = (chatsState as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
+    val partnerId = currentChat?.partnerUid(viewModel.currentUserId)
+    var presenceNowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(partnerId) {
+        if (!partnerId.isNullOrBlank()) {
+            viewModel.ensureProfileSynced(partnerId)
+            while (true) {
+                delay(15_000L)
+                presenceNowMs = System.currentTimeMillis()
+            }
+        }
+    }
+    val partner = partnerId?.let { liveProfiles[it] }
+    val partnerName = partner?.displayName?.ifBlank { "@${partner.username}" } ?: "NeonChat"
+    val iBlocked = partnerId != null && partnerId in iBlockedUids
+    val theyBlocked = partnerId != null && partnerId in blockedByUids
+    val isBlockedEitherWay = iBlocked || theyBlocked
+    val isPartnerTyping = !isBlockedEitherWay &&
+        (currentChat?.typingUid?.let { it.isNotBlank() && it != viewModel.currentUserId } == true)
+    val myReadReceipts = (myProfileState as? UiState.Success)?.data?.readReceiptsEnabled != false
+    val receiptsActive = myReadReceipts && (partner?.readReceiptsEnabled != false)
+
+    LaunchedEffect(isBlockedEitherWay) {
+        if (isBlockedEitherWay) {
+            pendingPhotoUri = null
+            replyingToMessage = null
+            showEmojiStrip = false
+            if (isRecording) {
+                recorder.cancel()
+                isRecording = false
+                recordSeconds = 0
+                waveform.clear()
+            }
+        }
+    }
+
+    LaunchedEffect(currentChat?.id, messagesState) {
+        val chat = currentChat ?: return@LaunchedEffect
+        val list = (messagesState as? UiState.Success)?.data ?: return@LaunchedEffect
+        viewModel.markChatRead(chat, list)
+    }
+
+    LaunchedEffect(draft, chatId, isBlockedEitherWay) {
+        if (!isBlockedEitherWay && draft.isNotBlank()) {
+            viewModel.setTyping(chatId, true)
+            delay(2500)
+            viewModel.setTyping(chatId, false)
+        } else {
+            viewModel.setTyping(chatId, false)
+        }
+    }
+
+    val listState = rememberLazyListState()
+    val allThreads = (chatsState as? UiState.Success)?.data.orEmpty()
+    val visibleMessages = remember(messagesState, prefs.hiddenMessageIds) {
+        (messagesState as? UiState.Success)?.data
+            ?.filterNot { it.id.isNotBlank() && it.id in prefs.hiddenMessageIds }
+            .orEmpty()
+    }
+    val selectedMessages = remember(visibleMessages, selectedMessageKeys) {
+        visibleMessages.filter { messageSelectionKey(it) in selectedMessageKeys }
+    }
+    LaunchedEffect(visibleMessages) {
+        if (selectedMessageKeys.isNotEmpty()) {
+            val validKeys = visibleMessages.map(::messageSelectionKey).toSet()
+            val cleaned = selectedMessageKeys.intersect(validKeys)
+            if (cleaned != selectedMessageKeys) selectedMessageKeys = cleaned
+        }
+    }
+    val messageCount = visibleMessages.size
+    LaunchedEffect(messageCount) {
+        if (messageCount > 0) listState.animateScrollToItem(messageCount - 1)
+    }
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize().imePadding(),
+        topBar = {
+            if (selectedMessages.isNotEmpty()) {
+                val singleSelected = selectedMessages.singleOrNull()
+                val canReply = singleSelected != null && !singleSelected.deleted
+                val canEdit = singleSelected != null &&
+                    singleSelected.senderId == viewModel.currentUserId &&
+                    !singleSelected.deleted &&
+                    !singleSelected.viewOnce &&
+                    singleSelected.messageType == "TEXT" &&
+                    singleSelected.id.isNotBlank() &&
+                    !singleSelected.id.startsWith("tmp_")
+                val canForward = selectedMessages.any { !it.deleted && !it.viewOnce && it.text.isNotBlank() }
+                val nonDeletedServer = selectedMessages.filter { !it.deleted && it.id.isNotBlank() && !it.id.startsWith("tmp_") }
+                val allStarred = nonDeletedServer.isNotEmpty() && nonDeletedServer.all { it.starred }
+                val allPinned = nonDeletedServer.isNotEmpty() && nonDeletedServer.all { it.pinned }
+                val canCopy = selectedMessages.any { !it.deleted && !it.viewOnce && it.text.isNotBlank() }
+                val canTranslate = selectedMessages.any { !it.deleted && !it.viewOnce && it.text.isNotBlank() && it.id.isNotBlank() && !it.id.startsWith("tmp_") }
+
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = { selectedMessageKeys = emptySet(); showSelectionMenu = false },
+                            modifier = Modifier.testTag("msg_selection_close"),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Clear selection")
+                        }
+                    },
+                    title = {
+                        Text(
+                            text = "${selectedMessages.size}",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                    },
+                    actions = {
+                        if (canReply) {
+                            IconButton(
+                                onClick = {
+                                    replyingToMessage = singleSelected
+                                    selectedMessageKeys = emptySet()
+                                },
+                                modifier = Modifier.testTag("msg_selection_reply"),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = "Reply")
+                            }
+                        }
+                        if (canEdit) {
+                            IconButton(
+                                onClick = {
+                                    editingMessage = singleSelected
+                                    selectedMessageKeys = emptySet()
+                                },
+                                modifier = Modifier.testTag("msg_selection_edit"),
+                            ) {
+                                Icon(Icons.Outlined.Edit, contentDescription = "Edit message")
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                viewModel.deleteSelectedMessages(chatId, selectedMessages, visibleMessages.lastOrNull()?.id)
+                                selectedMessageKeys = emptySet()
+                            },
+                            modifier = Modifier.testTag("msg_selection_delete"),
+                        ) {
+                            Icon(Icons.Outlined.Delete, contentDescription = "Delete selected")
+                        }
+                        if (canForward) {
+                            IconButton(
+                                onClick = { showForwardDialog = true },
+                                modifier = Modifier.testTag("msg_selection_forward"),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = "Forward")
+                            }
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { showSelectionMenu = true },
+                                modifier = Modifier.testTag("msg_selection_more"),
+                            ) {
+                                Icon(Icons.Filled.MoreVert, contentDescription = "More actions")
+                            }
+                            DropdownMenu(
+                                expanded = showSelectionMenu,
+                                onDismissRequest = { showSelectionMenu = false },
+                                shape = RoundedCornerShape(16.dp),
+                                containerColor = MaterialTheme.colorScheme.surface,
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Verify security code") },
+                                    modifier = Modifier.testTag("msg_menu_verify"),
+                                    onClick = {
+                                        showSelectionMenu = false
+                                        selectedMessageKeys = emptySet()
+                                        showVerifyCodeDialog = true
+                                    },
+                                )
+                                if (nonDeletedServer.isNotEmpty()) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (allStarred) "Unstar" else "Star") },
+                                        modifier = Modifier.testTag("msg_menu_star"),
+                                        onClick = {
+                                            showSelectionMenu = false
+                                            viewModel.toggleStarMessages(chatId, nonDeletedServer)
+                                            selectedMessageKeys = emptySet()
+                                        },
+                                    )
+                                }
+                                if (singleSelected != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Info") },
+                                        modifier = Modifier.testTag("msg_menu_info"),
+                                        onClick = {
+                                            showSelectionMenu = false
+                                            infoMessage = singleSelected
+                                            selectedMessageKeys = emptySet()
+                                        },
+                                    )
+                                }
+                                if (canCopy) {
+                                    DropdownMenuItem(
+                                        text = { Text("Copy") },
+                                        modifier = Modifier.testTag("msg_menu_copy"),
+                                        onClick = {
+                                            showSelectionMenu = false
+                                            val joined = selectedMessages
+                                                .filter { !it.deleted && !it.viewOnce && it.text.isNotBlank() }
+                                                .joinToString("\n") { it.text }
+                                            if (joined.isNotBlank()) {
+                                                clipboard.setText(AnnotatedString(joined))
+                                                viewModel.showToast("Copied")
+                                            }
+                                            selectedMessageKeys = emptySet()
+                                        },
+                                    )
+                                }
+                                if (nonDeletedServer.isNotEmpty()) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (allPinned) "Unpin" else "Pin") },
+                                        modifier = Modifier.testTag("msg_menu_pin"),
+                                        onClick = {
+                                            showSelectionMenu = false
+                                            viewModel.togglePinMessages(chatId, nonDeletedServer)
+                                            selectedMessageKeys = emptySet()
+                                        },
+                                    )
+                                }
+                                if (canTranslate) {
+                                    DropdownMenuItem(
+                                        text = { Text("Translate to English") },
+                                        modifier = Modifier.testTag("msg_menu_translate_en"),
+                                        onClick = {
+                                            showSelectionMenu = false
+                                            viewModel.translateMessages(chatId, selectedMessages, "en")
+                                            selectedMessageKeys = emptySet()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Translate to Urdu") },
+                                        modifier = Modifier.testTag("msg_menu_translate_ur"),
+                                        onClick = {
+                                            showSelectionMenu = false
+                                            viewModel.translateMessages(chatId, selectedMessages, "ur")
+                                            selectedMessageKeys = emptySet()
+                                        },
+                                    )
+                                }
+                                if (singleSelected != null && singleSelected.senderId != viewModel.currentUserId && !singleSelected.deleted) {
+                                    DropdownMenuItem(
+                                        text = { Text("Report to Admin", color = DangerRed) },
+                                        modifier = Modifier.testTag("msg_menu_report"),
+                                        onClick = {
+                                            showSelectionMenu = false
+                                            reportMessageTarget = singleSelected
+                                            selectedMessageKeys = emptySet()
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    },
+                )
+            } else {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+                    navigationIcon = {
+                        IconButton(onClick = { viewModel.chatPrefs.saveDraft(chatId, draft); onBack() }, modifier = Modifier.testTag("chat_back_button")) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to chats")
+                        }
+                    },
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.testTag("chat_clean_header"),
+                        ) {
+                            LiveUserAvatar(
+                                db = viewModel.repository.db,
+                                profile = partner,
+                                fallbackName = partnerName,
+                                size = 40.dp,
+                                showOnlineDot = !isBlockedEitherWay,
+                                viewerUid = viewModel.currentUserId,
+                                isAdminViewer = viewModel.isAdmin,
+                                isMutualBlocked = isBlockedEitherWay,
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(partnerName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (!isBlockedEitherWay && partner?.verified == true) {
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        BlueTickBadge(size = 15.dp)
+                                    }
+                                }
+                                val partnerOnlineVisible = !isBlockedEitherWay && (
+                                    partner?.isOnlineVisibleTo(
+                                        viewerUid = viewModel.currentUserId,
+                                        isAdminViewer = viewModel.isAdmin,
+                                        nowMs = presenceNowMs,
+                                    ) == true
+                                )
+                                val sub = when {
+                                    isBlockedEitherWay -> "Blocked"
+                                    isPartnerTyping -> "typing…"
+                                    partnerOnlineVisible -> "Online"
+                                    else -> "Offline"
+                                }
+                                Text(
+                                    text = sub,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isPartnerTyping || partnerOnlineVisible) WhatsAppGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        Box {
+                            IconButton(onClick = { showOverflowMenu = true }, modifier = Modifier.testTag("chat_room_menu_button")) {
+                                Icon(Icons.Filled.MoreVert, contentDescription = "Chat options")
+                            }
+                            DropdownMenu(expanded = showOverflowMenu, onDismissRequest = { showOverflowMenu = false }) {
+                                DropdownMenuItem(text = { Text("Verify security code") }, onClick = { showOverflowMenu = false; showVerifyCodeDialog = true })
+                                DropdownMenuItem(text = { Text("Clear chat") }, onClick = { showOverflowMenu = false; viewModel.clearChats(listOf(chatId)) })
+                                if (partnerId != null) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (iBlocked) "Unblock" else "Block") },
+                                        modifier = Modifier.testTag("chat_room_block_toggle"),
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            viewModel.setBlockState(partnerId, !iBlocked)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    },
+                )
+            }
+        },
+        bottomBar = {
+            if (isBlockedEitherWay) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .let { base ->
+                                if (iBlocked && partnerId != null) {
+                                    base
+                                        .clickable { viewModel.setBlockState(partnerId, false) }
+                                        .testTag("chat_blocked_unblock_bar")
+                                } else {
+                                    base.testTag("chat_blocked_notice_bar")
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            Icons.Filled.Block,
+                            contentDescription = "Blocked",
+                            tint = DangerRed,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (iBlocked) {
+                                "You blocked this contact. Tap to unblock"
+                            } else {
+                                "Blocked: messages, photos, and voice notes cannot be sent"
+                            },
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            } else if (isRecording) {
+                VoiceRecorderDock(
+                    durationSec = recordSeconds,
+                    isPaused = isPaused,
+                    viewOnce = voiceViewOnce,
+                    waveform = waveform,
+                    onTogglePreview = {
+                        if (isPaused) {
+                            recorder.resume()
+                            isPaused = false
+                        } else {
+                            recorder.pause()
+                            isPaused = true
+                        }
+                    },
+                    onToggleViewOnce = { voiceViewOnce = !voiceViewOnce },
+                    onDelete = {
+                        recorder.cancel()
+                        isRecording = false
+                        recordSeconds = 0
+                        waveform.clear()
+                    },
+                    onTogglePause = {
+                        if (isPaused) {
+                            recorder.resume()
+                            isPaused = false
+                        } else {
+                            recorder.pause()
+                            isPaused = true
+                        }
+                    },
+                    onSend = {
+                        val chat = currentChat
+                        val res = recorder.stopAndRead(recordSeconds.coerceAtLeast(1))
+                        isRecording = false
+                        waveform.clear()
+                        oneSeenEnabled = false
+                        if (chat != null) {
+                            res.onSuccess { voice -> viewModel.sendVoiceMessage(chat, voice, voiceViewOnce) }
+                        }
+                    },
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Transparent)
+                        .navigationBarsPadding(),
+                ) {
+                    AnimatedVisibility(visible = uploadProgress != null) {
+                        Surface(color = MaterialTheme.colorScheme.surface) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                LinearProgressIndicator(color = WhatsAppGreen, modifier = Modifier.fillMaxWidth())
+                                Text(
+                                    text = uploadProgress.orEmpty(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = WhatsAppGreen,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = replyingToMessage != null) {
+                        val replyTarget = replyingToMessage
+                        if (replyTarget != null) {
+                            val replySender = if (replyTarget.senderId == viewModel.currentUserId) "You" else partnerName
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                shadowElevation = 3.dp,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(4.dp)
+                                            .height(36.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(WhatsAppGreen),
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Replying to $replySender",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = WhatsAppGreen,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = when {
+                                                replyTarget.viewOnce -> "① 1-Seen message"
+                                                replyTarget.messageType == "IMAGE" && replyTarget.text.isBlank() -> "Photo"
+                                                replyTarget.messageType == "VOICE" && replyTarget.text.isBlank() -> "Voice message"
+                                                else -> replyTarget.text
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { replyingToMessage = null },
+                                        modifier = Modifier.testTag("chat_reply_cancel_button"),
+                                    ) {
+                                        Icon(Icons.Filled.Close, contentDescription = "Cancel reply")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = showEmojiStrip) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shadowElevation = 4.dp,
+                            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = WhatsAppGreen.copy(alpha = 0.14f),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .heightIn(min = 38.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable {
+                                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ur-PK")
+                                                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to dictate (English / Urdu)")
+                                            }
+                                            runCatching { speechLauncher.launch(intent) }
+                                                .onFailure { viewModel.showToast("Voice dictation unavailable on this device.") }
+                                        }
+                                        .testTag("chat_dictate_button"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(Icons.Filled.RecordVoiceOver, contentDescription = "Dictate speech", tint = WhatsAppGreen, modifier = Modifier.size(16.dp))
+                                        Text("Dictate", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = WhatsAppGreen)
+                                    }
+                                }
+                                QUICK_EMOJIS.forEach { emoji ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .clickable { draft = (draft + emoji).take(1500) },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(emoji, fontSize = 22.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(26.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            shadowElevation = 2.dp,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .padding(start = 2.dp, end = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                IconButton(
+                                    onClick = { showEmojiStrip = !showEmojiStrip },
+                                    modifier = Modifier.testTag("chat_emoji_button"),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.EmojiEmotions,
+                                        contentDescription = "Quick emojis and dictation",
+                                        tint = if (showEmojiStrip) WhatsAppGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    if (draft.isEmpty()) {
+                                        Text(
+                                            text = if (oneSeenEnabled) "1-Seen message…" else "Message",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = if (oneSeenEnabled) WhatsAppGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = draft,
+                                        onValueChange = { draft = it.take(1500) },
+                                        maxLines = 4,
+                                        textStyle = TextStyle(
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontSize = 16.sp,
+                                        ),
+                                        cursorBrush = SolidColor(WhatsAppGreen),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("chat_message_input"),
+                                    )
+                                }
+
+                                ViewOnceToggleButton(
+                                    active = oneSeenEnabled,
+                                    onToggle = { oneSeenEnabled = !oneSeenEnabled },
+                                    testTag = "chat_view_once_toggle",
+                                    inactiveTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+
+                                IconButton(
+                                    onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                    enabled = currentChat != null && uploadProgress == null,
+                                    modifier = Modifier.testTag("chat_attach_photo_button"),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.PhotoCamera,
+                                        contentDescription = "Attach photo",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        if (draft.isNotBlank()) {
+                            Surface(
+                                shape = CircleShape,
+                                color = WhatsAppGreen,
+                                shadowElevation = 3.dp,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = currentChat != null) {
+                                        val chat = currentChat ?: return@clickable
+                                        val t = draft
+                                        val isOnce = oneSeenEnabled
+                                        val replyTarget = replyingToMessage
+                                        val replySender = replyTarget?.let {
+                                            if (it.senderId == viewModel.currentUserId) "You" else partnerName
+                                        }.orEmpty()
+                                        draft = ""
+                                        oneSeenEnabled = false
+                                        showEmojiStrip = false
+                                        replyingToMessage = null
+                                        viewModel.chatPrefs.saveDraft(chatId, "")
+                                        viewModel.sendMessage(
+                                            chat = chat,
+                                            text = t,
+                                            viewOnce = isOnce,
+                                            replyTo = replyTarget,
+                                            replyToSenderName = replySender,
+                                        )
+                                    }
+                                    .testTag("chat_send_button"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message", tint = Color.White, modifier = Modifier.size(21.dp))
+                                }
+                            }
+                        } else {
+                            Surface(
+                                shape = CircleShape,
+                                color = WhatsAppGreen,
+                                shadowElevation = 3.dp,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = currentChat != null) {
+                                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                            startVoiceRecording()
+                                        } else {
+                                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        }
+                                    }
+                                    .testTag("chat_mic_button"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Filled.Mic, contentDescription = "Record voice note", tint = Color.White, modifier = Modifier.size(22.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    ) { innerPadding ->
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            DoodleWallpaperBackground(darkMode = isDark)
+
+            Column(modifier = Modifier.fillMaxSize()) {
+                OfflineStatusStrip(connectionState = connectionState)
+
+                val pinnedMsg = remember(visibleMessages) {
+                    visibleMessages.lastOrNull { it.pinned && !it.deleted }
+                }
+                if (pinnedMsg != null) {
+                    val pinnedIdx = visibleMessages.indexOfFirst { it.id == pinnedMsg.id }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = pinnedIdx >= 0) {
+                                if (pinnedIdx >= 0) {
+                                    scope.launch { listState.animateScrollToItem(pinnedIdx + 1) }
+                                }
+                            }
+                            .testTag("pinned_message_banner"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Filled.PushPin, contentDescription = "Pinned", tint = WhatsAppGreen, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = when {
+                                    pinnedMsg.viewOnce -> "① 1-Seen message"
+                                    pinnedMsg.text.isNotBlank() -> pinnedMsg.text
+                                    pinnedMsg.messageType == "VOICE" -> "Voice message"
+                                    else -> "Photo"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = { viewModel.togglePinMessages(chatId, listOf(pinnedMsg)) },
+                                modifier = Modifier.testTag("unpin_banner_button"),
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "Unpin message", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+
+                when (val state = messagesState) {
+                    is UiState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = WhatsAppGreen) }
+                    is UiState.Error -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) { Text(state.message, color = DangerRed) }
+                    is UiState.Success -> {
+                        val messages = visibleMessages
+                        val inSelectionMode = selectedMessageKeys.isNotEmpty()
+                        val isOffline = connectionState != ConnectionState.CONNECTED
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentPadding = PaddingValues(vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            item(key = "privacy_banner") {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isDark) Color(0xFF2D2514) else Color(0xFFFFF3D6),
+                                    shadowElevation = 1.dp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 22.dp, vertical = 4.dp)
+                                        .clickable { showPrivacyNoticeDialog = true },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(Icons.Filled.Lock, contentDescription = null, tint = if (isDark) Color(0xFFFDE68A) else Color(0xFF5D4D28), modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Messages sync privately between participants. Tap 1 for View-Once. Learn more",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isDark) Color(0xFFFDE68A) else Color(0xFF4A3F28),
+                                            textAlign = TextAlign.Center,
+                                        )
+                                    }
+                                }
+                            }
+
+                            itemsIndexed(messages, key = { _, msg -> messageSelectionKey(msg) }) { index, msg ->
+                                val msgDate = msg.createdAt?.toDate() ?: Date(msg.localOrderMs.takeIf { it > 0L } ?: System.currentTimeMillis())
+                                val prevDate = messages.getOrNull(index - 1)?.let { it.createdAt?.toDate() ?: Date(it.localOrderMs.takeIf { m -> m > 0L } ?: System.currentTimeMillis()) }
+                                val header = formatDateHeader(msgDate)
+                                if (prevDate == null || formatDateHeader(prevDate) != header) {
+                                    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+                                        Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surface, shadowElevation = 1.dp) {
+                                            Text(header, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                                        }
+                                    }
+                                }
+                                val isMine = msg.senderId == viewModel.currentUserId
+                                val msgKey = messageSelectionKey(msg)
+                                val isSelected = msgKey in selectedMessageKeys
+                                val isViewOnceOpened = msg.openedByReceiver || (msg.id.isNotBlank() && msg.id in locallyOpenedViewOnceIds)
+                                val toggleSelect: () -> Unit = {
+                                    selectedMessageKeys = if (msgKey in selectedMessageKeys) {
+                                        selectedMessageKeys - msgKey
+                                    } else {
+                                        selectedMessageKeys + msgKey
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(if (isSelected) SELECTION_STRIP_COLOR else Color.Transparent)
+                                        .combinedClickable(
+                                            onClick = {
+                                                if (inSelectionMode) toggleSelect()
+                                            },
+                                            onLongClick = toggleSelect,
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 3.dp),
+                                ) {
+                                    ChatRoomBubble(
+                                        db = viewModel.repository.db,
+                                        message = msg,
+                                        isMine = isMine,
+                                        isDark = isDark,
+                                        isOffline = isOffline,
+                                        receiptsActive = receiptsActive,
+                                        isSelected = isSelected,
+                                        isViewOnceOpened = isViewOnceOpened,
+                                        isPlayingVoice = playingMsgId == msg.id,
+                                        onTogglePlayVoice = {
+                                            if (inSelectionMode) {
+                                                toggleSelect()
+                                            } else if (msg.mediaDocPath.isNotBlank()) {
+                                                scope.launch {
+                                                    VoicePlayerHelper.togglePlay(context, viewModel.repository.db, msg.mediaDocPath) {
+                                                        playingMsgId = null
+                                                    }.onSuccess { playing -> playingMsgId = if (playing) msg.id else null }
+                                                }
+                                            }
+                                        },
+                                        onOpenViewOnce = {
+                                            if (inSelectionMode) {
+                                                toggleSelect()
+                                            } else if (!isMine && !isViewOnceOpened && !msg.deleted) {
+                                                VoicePlayerHelper.stop()
+                                                playingMsgId = null
+                                                activeViewOnceMsg = msg
+                                            }
+                                        },
+                                        onTranslateInline = { targetLang ->
+                                            if (inSelectionMode) {
+                                                toggleSelect()
+                                            } else {
+                                                viewModel.translateMessages(chatId, listOf(msg), targetLang)
+                                            }
+                                        },
+                                        onTap = {
+                                            if (inSelectionMode) {
+                                                toggleSelect()
+                                            } else if (msg.status == "failed" && currentChat != null) {
+                                                viewModel.retryMessage(currentChat, msg)
+                                            }
+                                        },
+                                        onLongClick = toggleSelect,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            pendingPhotoUri?.let { uri ->
+                SendPhotoConfirmChip(
+                    photoUri = uri,
+                    viewOnce = oneSeenEnabled,
+                    onToggleViewOnce = { oneSeenEnabled = !oneSeenEnabled },
+                    onConfirmSend = {
+                        val chat = currentChat
+                        val isOnce = oneSeenEnabled
+                        val replyTarget = replyingToMessage
+                        val replySender = replyTarget?.let {
+                            if (it.senderId == viewModel.currentUserId) "You" else partnerName
+                        }.orEmpty()
+                        pendingPhotoUri = null
+                        replyingToMessage = null
+                        if (chat != null) {
+                            viewModel.sendMessage(
+                                chat = chat,
+                                text = draft,
+                                imageUri = uri,
+                                viewOnce = isOnce,
+                                replyTo = replyTarget,
+                                replyToSenderName = replySender,
+                            )
+                            draft = ""
+                            oneSeenEnabled = false
+                        }
+                    },
+                    onDismiss = { pendingPhotoUri = null },
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+                )
+            }
+        }
+    }
+
+    // Full-screen View-Once (1-Seen) Modal — locks forever on close
+    activeViewOnceMsg?.let { onceMsg ->
+        ViewOnceViewerModal(
+            db = viewModel.repository.db,
+            message = onceMsg,
+            onCloseAndLock = {
+                VoicePlayerHelper.stop()
+                activeViewOnceMsg = null
+                viewModel.markViewOnceOpened(chatId, onceMsg)
+            },
+        )
+    }
+
+    editingMessage?.let { msg ->
+        var editText by remember(msg.id) { mutableStateOf(msg.text) }
+        AlertDialog(
+            onDismissRequest = { editingMessage = null },
+            title = { Text("Edit message") },
+            text = {
+                OutlinedTextField(
+                    value = editText,
+                    onValueChange = { editText = it.take(1500) },
+                    label = { Text("Message") },
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth().testTag("edit_message_input"),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = editText.isNotBlank() && editText.trim() != msg.text,
+                    onClick = {
+                        val isLatest = visibleMessages.lastOrNull()?.id == msg.id
+                        viewModel.editMessage(chatId, msg.id, editText.trim(), isLatest)
+                        editingMessage = null
+                    },
+                    modifier = Modifier.testTag("edit_message_save"),
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingMessage = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    infoMessage?.let { msg ->
+        val isMine = msg.senderId == viewModel.currentUserId
+        val fmt = remember { SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()) }
+        val effectiveStatus = if (msg.status == "read" && !receiptsActive) "delivered" else msg.status
+        AlertDialog(
+            onDismissRequest = { infoMessage = null },
+            title = { Text("Message Info") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "Sender: ${if (isMine) "You" else partnerName}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            val sentDate = msg.createdAt?.toDate()
+                            if (sentDate != null) {
+                                Text(
+                                    text = "Sent ${fmt.format(sentDate)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (isMine && !msg.deleted) {
+                                val statusLabel = when (effectiveStatus) {
+                                    "sending" -> "Sending…"
+                                    "failed" -> "Failed to send"
+                                    "read" -> "Read"
+                                    "delivered" -> "Delivered"
+                                    else -> "Sent"
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    val (stIcon, stTint) = when (effectiveStatus) {
+                                        "sending" -> Icons.Filled.Schedule to Color(0xFF64748B)
+                                        "failed" -> Icons.Filled.ErrorOutline to DangerRed
+                                        "read" -> Icons.Filled.DoneAll to SkyBlue
+                                        "delivered" -> Icons.Filled.DoneAll to Color(0xFF64748B)
+                                        else -> Icons.Filled.Check to Color(0xFF64748B)
+                                    }
+                                    Icon(stIcon, contentDescription = statusLabel, tint = stTint, modifier = Modifier.size(16.dp))
+                                    Text("Status: $statusLabel", style = MaterialTheme.typography.labelLarge)
+                                }
+                                val deliveredDate = msg.deliveredAt?.toDate()
+                                if (deliveredDate != null && effectiveStatus != "sending" && effectiveStatus != "failed") {
+                                    Text(
+                                        text = "Delivered ${fmt.format(deliveredDate)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                val readDate = msg.readAt?.toDate()
+                                if (readDate != null && effectiveStatus == "read") {
+                                    Text(
+                                        text = "Read ${fmt.format(readDate)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SkyBlue,
+                                    )
+                                }
+                            }
+                            if (msg.edited) {
+                                Text("Edited", style = MaterialTheme.typography.labelSmall, color = WhatsAppGreen)
+                            }
+                            if (msg.starred) {
+                                Text("Starred ⭐", style = MaterialTheme.typography.labelSmall, color = Color(0xFFF59E0B))
+                            }
+                            if (msg.pinned) {
+                                Text("Pinned 📌", style = MaterialTheme.typography.labelSmall, color = WhatsAppGreen)
+                            }
+                        }
+                    }
+                    if (!isMine && !msg.deleted) {
+                        TextButton(
+                            onClick = { reportMessageTarget = msg; infoMessage = null },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Filled.Flag, contentDescription = null, tint = Color(0xFFF59E0B))
+                            Spacer(Modifier.width(10.dp))
+                            Text("Report to Admin", modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { infoMessage = null }) { Text("Close") } },
+        )
+    }
+
+    if (showForwardDialog) {
+        val forwardCandidates = allThreads.filter { thread ->
+            thread.partnerUid(viewModel.currentUserId) !in mutualBlockedUids
+        }
+        AlertDialog(
+            onDismissRequest = { showForwardDialog = false },
+            title = { Text("Forward to…") },
+            text = {
+                if (forwardCandidates.isEmpty()) {
+                    Text("No active chats available.")
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        items(forwardCandidates, key = { it.id }) { targetChat ->
+                            val targetUid = targetChat.partnerUid(viewModel.currentUserId)
+                            val targetProfile = liveProfiles[targetUid]
+                            val targetName = targetProfile?.displayName?.ifBlank { "@${targetProfile.username}" } ?: "NeonChat user"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        viewModel.forwardMessagesToChat(targetChat, selectedMessages)
+                                        showForwardDialog = false
+                                        selectedMessageKeys = emptySet()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                LiveUserAvatar(
+                                    db = viewModel.repository.db,
+                                    profile = targetProfile,
+                                    fallbackName = targetName,
+                                    size = 38.dp,
+                                    viewerUid = viewModel.currentUserId,
+                                    isAdminViewer = viewModel.isAdmin,
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(targetName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (!targetProfile?.username.isNullOrBlank()) {
+                                        Text("@${targetProfile?.username}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showForwardDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showVerifyCodeDialog) {
+        val safetyCode = remember(viewModel.currentUserId, partnerId) {
+            computeSecuritySafetyCode(viewModel.currentUserId, partnerId ?: chatId)
+        }
+        AlertDialog(
+            onDismissRequest = { showVerifyCodeDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.VerifiedUser, contentDescription = null, tint = WhatsAppGreen)
+                    Text("Verify security code")
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Your chat with $partnerName is protected by private participant security rules.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = safetyCode,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            lineHeight = 22.sp,
+                            modifier = Modifier.padding(14.dp),
+                        )
+                    }
+                    Text(
+                        text = "Both participants derive the exact same 60-digit verification fingerprint.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showVerifyCodeDialog = false
+                    viewModel.showToast("Security code verified")
+                }) { Text("Verified") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(safetyCode))
+                    viewModel.showToast("Security code copied")
+                }) { Text("Copy") }
+            },
+        )
+    }
+
+    reportMessageTarget?.let { target ->
+        var reason by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { reportMessageTarget = null },
+            title = { Text("Report Message") },
+            text = {
+                OutlinedTextField(value = reason, onValueChange = { reason = it.take(400) }, label = { Text("Reason") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val snippet = if (target.viewOnce) "[1-Seen ${target.messageType}]" else target.text.take(300)
+                    viewModel.submitReport("REPORT", "Reported message in chat", "Reason: ${reason.ifBlank { "No reason" }}\nMessage: $snippet", target.senderId)
+                    reportMessageTarget = null
+                }) { Text("Send") }
+            },
+            dismissButton = { TextButton(onClick = { reportMessageTarget = null }) { Text("Cancel") } },
+        )
+    }
+
+    if (showPrivacyNoticeDialog) {
+        AlertDialog(
+            onDismissRequest = { showPrivacyNoticeDialog = false },
+            title = { Text("Chat Privacy & 1-Seen") },
+            text = { Text("NeonChat syncs messages directly through Firebase Cloud Firestore rules restricted strictly to the two participants of this chat. 1-Seen text, photo, and voice messages automatically lock as Opened after the receiver closes them.") },
+            confirmButton = { TextButton(onClick = { showPrivacyNoticeDialog = false }) { Text("Close") } },
+        )
+    }
+}
+
+@Composable
+private fun ViewOnceViewerModal(
+    db: com.google.firebase.firestore.FirebaseFirestore,
+    message: ChatMessage,
+    onCloseAndLock: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isPlayingVoice by remember { mutableStateOf(false) }
+    var voiceError by remember { mutableStateOf<String?>(null) }
+
+    val modalType = remember(message) { resolveViewOnceType(message) }
+
+    LaunchedEffect(message.id) {
+        if (modalType == "VOICE" && message.mediaDocPath.isNotBlank()) {
+            VoicePlayerHelper.togglePlay(context, db, message.mediaDocPath) {
+                isPlayingVoice = false
+            }.onSuccess { playing ->
+                isPlayingVoice = playing
+            }.onFailure { err ->
+                voiceError = err.message ?: "Could not load voice note."
+            }
+        }
+    }
+
+    DisposableEffect(message.id) {
+        onDispose { VoicePlayerHelper.stop() }
+    }
+
+    Dialog(
+        onDismissRequest = onCloseAndLock,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        BackHandler { onCloseAndLock() }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xEB0B0F17))
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(20.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 420.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = WhatsAppGreen.copy(alpha = 0.22f),
+                    border = BorderStroke(1.dp, Color(0xFF86EFAC).copy(alpha = 0.45f)),
+                ) {
+                    Text(
+                        text = "1-SEEN MODE — CLOSING LOCKS FOREVER",
+                        color = Color(0xFF86EFAC),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.6.sp,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    )
+                }
+
+                when (modalType) {
+                    "VOICE" -> {
+                        val dur = "%d:%02d".format(message.audioDurationSec / 60, message.audioDurationSec % 60)
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = Color(0xFF151C28),
+                            border = BorderStroke(1.dp, Color(0xFF283548)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(22.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                Text(
+                                    text = "1-Seen Voice Message ($dur)",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = WhatsAppGreen,
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            if (message.mediaDocPath.isNotBlank()) {
+                                                scope.launch {
+                                                    VoicePlayerHelper.togglePlay(context, db, message.mediaDocPath) {
+                                                        isPlayingVoice = false
+                                                    }.onSuccess { playing -> isPlayingVoice = playing }
+                                                        .onFailure { err -> voiceError = err.message }
+                                                }
+                                            }
+                                        },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (isPlayingVoice) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                            contentDescription = if (isPlayingVoice) "Pause voice" else "Play voice",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(32.dp),
+                                        )
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = Color(0xFF86EFAC))
+                                    Text(
+                                        text = voiceError ?: if (isPlayingVoice) "Playing once…" else "Tap play to listen",
+                                        color = if (voiceError != null) Color(0xFFFCA5A5) else Color(0xFFCBD5E1),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    "IMAGE" -> {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = Color(0xFF151C28),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                VersionedRemoteImage(
+                                    db = db,
+                                    imageUrl = message.imageUrl,
+                                    mediaDocPath = message.mediaDocPath,
+                                    mediaVersion = message.mediaVersion,
+                                    updatedAtMillis = message.createdAt?.toDate()?.time ?: 0L,
+                                    contentDescription = "1-Seen photo",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 220.dp, max = 440.dp)
+                                        .clip(RoundedCornerShape(12.dp)),
+                                )
+                                if (message.text.isNotBlank()) {
+                                    Text(
+                                        text = message.text,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = Color(0xFF151C28),
+                            border = BorderStroke(1.dp, Color(0xFF283548)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = message.text.ifBlank { "(Empty)" },
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, lineHeight = 26.sp),
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(24.dp),
+                            )
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = onCloseAndLock,
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = WhatsAppGreen, contentColor = Color.White),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("view_once_close_button"),
+                ) {
+                    Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Close (Lock Once)", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChatRoomBubble(
+    db: com.google.firebase.firestore.FirebaseFirestore,
+    message: ChatMessage,
+    isMine: Boolean,
+    isDark: Boolean,
+    isOffline: Boolean,
+    receiptsActive: Boolean,
+    isSelected: Boolean,
+    isViewOnceOpened: Boolean,
+    isPlayingVoice: Boolean,
+    onTogglePlayVoice: () -> Unit,
+    onOpenViewOnce: () -> Unit,
+    onTranslateInline: (String) -> Unit,
+    onTap: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val timeStr = remember(message.createdAt, message.localOrderMs) {
+        val d = message.createdAt?.toDate() ?: Date(message.localOrderMs.takeIf { it > 0L } ?: System.currentTimeMillis())
+        SimpleDateFormat("h:mm a", Locale.getDefault()).format(d)
+    }
+    val bubbleShape = RoundedCornerShape(
+        topStart = 14.dp,
+        topEnd = 14.dp,
+        bottomStart = if (isMine) 14.dp else 4.dp,
+        bottomEnd = if (isMine) 4.dp else 14.dp,
+    )
+    val bgColor = when {
+        isMine && !isDark -> Color(0xFFDCF8C6)
+        isMine && isDark -> Color(0xFF0E3D31)
+        !isMine && !isDark -> Color.White
+        else -> MaterialTheme.colorScheme.surfaceContainer
+    }
+    val contentColor = if (isDark) Color(0xFFF1F5F9) else Color(0xFF1F2937)
+
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start) {
+        Surface(
+            shape = bubbleShape,
+            color = bgColor,
+            border = if (isSelected) BorderStroke(1.5.dp, WhatsAppGreen.copy(alpha = 0.65f)) else null,
+            shadowElevation = 1.dp,
+            modifier = Modifier
+                .widthIn(max = 290.dp)
+                .clip(bubbleShape)
+                .combinedClickable(onClick = onTap, onLongClick = onLongClick),
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)) {
+                if (message.deleted) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Filled.Block, contentDescription = "Deleted", tint = Color(0xFF667781), modifier = Modifier.size(15.dp))
+                        Text(
+                            text = if (isMine) "You deleted this message" else "This message was deleted",
+                            fontStyle = FontStyle.Italic,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFF667781),
+                        )
+                    }
+                } else {
+                    if (message.replyToText.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isDark) Color.Black.copy(alpha = 0.24f) else Color(0xFF0F172A).copy(alpha = 0.06f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 5.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(28.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(WhatsAppGreen),
+                                )
+                                Spacer(Modifier.width(7.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    if (message.replyToSenderName.isNotBlank()) {
+                                        Text(
+                                            text = message.replyToSenderName,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = WhatsAppGreen,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Text(
+                                        text = message.replyToText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = contentColor.copy(alpha = 0.8f),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (message.viewOnce) {
+                        ViewOnceMessageChip(
+                            messageType = resolveViewOnceType(message),
+                            durationSec = message.audioDurationSec.toInt(),
+                            isMine = isMine,
+                            isOpened = isViewOnceOpened,
+                            onOpen = onOpenViewOnce,
+                        )
+                    } else {
+                        if (message.messageType == "VOICE") {
+                            VoiceBubbleContent(
+                                durationSec = message.audioDurationSec.toInt(),
+                                isPlaying = isPlayingVoice,
+                                viewOnce = false,
+                                onTogglePlay = onTogglePlayVoice,
+                            )
+                            if (message.text.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(message.text, style = MaterialTheme.typography.bodyMedium, color = contentColor)
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(top = 4.dp),
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = WhatsAppGreen.copy(alpha = 0.16f),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { onTranslateInline("en") },
+                                    ) {
+                                        Text(
+                                            text = "Translate EN",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = WhatsAppGreen,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = WhatsAppGreen.copy(alpha = 0.16f),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { onTranslateInline("ur") },
+                                    ) {
+                                        Text(
+                                            text = "Translate UR",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = WhatsAppGreen,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            val localBytes = message.localPendingMediaBytes
+                            if (localBytes != null && message.mediaDocPath.isBlank() && message.imageUrl.isBlank()) {
+                                val bmp = remember(localBytes) { BitmapFactory.decodeByteArray(localBytes, 0, localBytes.size) }
+                                if (bmp != null) {
+                                    Image(bitmap = bmp.asImageBitmap(), contentDescription = "Pending photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 230.dp).clip(RoundedCornerShape(10.dp)))
+                                    Spacer(Modifier.height(5.dp))
+                                }
+                            } else if (message.imageUrl.isNotBlank() || message.mediaDocPath.isNotBlank()) {
+                                VersionedRemoteImage(
+                                    db = db,
+                                    imageUrl = message.imageUrl,
+                                    mediaDocPath = message.mediaDocPath,
+                                    mediaVersion = message.mediaVersion,
+                                    updatedAtMillis = message.createdAt?.toDate()?.time ?: 0L,
+                                    contentDescription = "Chat image",
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 240.dp).clip(RoundedCornerShape(10.dp)),
+                                )
+                                Spacer(Modifier.height(5.dp))
+                            }
+                            if (message.text.isNotBlank()) {
+                                Text(message.text, style = MaterialTheme.typography.bodyLarge, color = contentColor)
+                            }
+                        }
+
+                        if (message.translation.isNotBlank()) {
+                            Spacer(Modifier.height(5.dp))
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isDark) Color.Black.copy(alpha = 0.28f) else Color(0xFF0F172A).copy(alpha = 0.07f),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Translate,
+                                        contentDescription = "Translation",
+                                        tint = if (isDark) Color(0xFFFDE047) else Color(0xFF0369A1),
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = message.translation,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (isDark) Color(0xFFFDE047) else Color(0xFF0F172A),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(2.dp))
+                val effectiveStatus = if (message.status == "read" && !receiptsActive) "delivered" else message.status
+                Row(
+                    modifier = Modifier.align(Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (message.pinned && !message.deleted) {
+                        Icon(Icons.Filled.PushPin, contentDescription = "Pinned", tint = Color(0xFF64748B), modifier = Modifier.size(11.dp))
+                    }
+                    if (message.starred && !message.deleted) {
+                        Icon(Icons.Filled.Star, contentDescription = "Starred", tint = Color(0xFFF59E0B), modifier = Modifier.size(11.dp))
+                    }
+                    if (message.edited && !message.deleted) {
+                        Text(
+                            text = "edited",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = Color(0xFF64748B),
+                        )
+                    }
+                    Text(
+                        text = when (effectiveStatus) {
+                            "failed" -> "Tap to retry"
+                            "sending" -> if (isOffline) "Waiting for internet…" else "Sending…"
+                            else -> timeStr
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = if (effectiveStatus == "failed") DangerRed else Color(0xFF64748B),
+                    )
+                    if (isMine && !message.deleted) {
+                        val (icon, tint, statusDesc) = when (effectiveStatus) {
+                            "sending" -> Triple(Icons.Filled.Schedule, Color(0xFF64748B), "Sending")
+                            "failed" -> Triple(Icons.Filled.ErrorOutline, DangerRed, "Failed")
+                            "read" -> Triple(Icons.Filled.DoneAll, SkyBlue, "Read")
+                            "delivered" -> Triple(Icons.Filled.DoneAll, Color(0xFF64748B), "Delivered")
+                            else -> Triple(Icons.Filled.Check, Color(0xFF64748B), "Sent")
+                        }
+                        Icon(icon, contentDescription = statusDesc, tint = tint, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun messageSelectionKey(message: ChatMessage): String =
+    message.clientTempId.ifBlank { message.id }
+
+private fun computeSecuritySafetyCode(uid1: String, uid2: String): String {
+    val pair = listOf(uid1, uid2).sorted().joinToString(":")
+    val digest = MessageDigest.getInstance("SHA-256").digest(pair.toByteArray(Charsets.UTF_8))
+    val digits = buildString {
+        var i = 0
+        while (length < 60) {
+            val b0 = digest[i % digest.size].toInt() and 0xFF
+            val b1 = digest[(i + 1) % digest.size].toInt() and 0xFF
+            val b2 = digest[(i + 2) % digest.size].toInt() and 0xFF
+            val chunk = ((b0 shl 16) or (b1 shl 8) or b2) % 100_000
+            append("%05d".format(chunk))
+            i += 3
+        }
+    }.take(60)
+    return digits.chunked(5).chunked(4).joinToString("\n") { row -> row.joinToString(" ") }
+}
+
+private fun resolveViewOnceType(message: ChatMessage): String = when {
+    message.messageType == "VOICE" || message.audioDurationSec > 0L -> "VOICE"
+    message.messageType == "IMAGE" || message.imageUrl.isNotBlank() || message.mediaDocPath.isNotBlank() || message.localPendingMediaBytes != null -> "IMAGE"
+    else -> "TEXT"
+}

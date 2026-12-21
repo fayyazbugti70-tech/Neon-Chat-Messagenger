@@ -1,0 +1,848 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Neon Chat - Full UI & Backend</title>
+    <!-- Font Awesome Icons के लिए -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- Supabase SDK (CDN) -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+        }
+
+        body {
+            background-color: #e6f0fa;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            padding: 20px;
+            flex-wrap: wrap;
+            gap: 20px;
+        }
+
+        /* मोबाइल स्क्रीन फ्रेम */
+        .phone-screen {
+            width: 340px;
+            height: 700px;
+            background: #ffffff;
+            border-radius: 36px;
+            box-shadow: 0 20px 40px rgba(0, 102, 255, 0.15);
+            overflow: hidden;
+            position: relative;
+            display: flex;
+            flex-direction: column;
+            border: 4px solid #3399ff;
+        }
+
+        /* ================= 1. स्प्लैश स्क्रीन (Splash Screen) ================= */
+        .splash-screen {
+            background: linear-gradient(180deg, #0077ff 0%, #66b2ff 35%, #ffffff 70%, #e6f3ff 100%);
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+            position: relative;
+        }
+
+        .clouds-bottom {
+            position: absolute;
+            bottom: 0;
+            width: 100%;
+            height: 160px;
+            background: linear-gradient(180deg, rgba(255,255,255,0) 0%, #0077ff 100%);
+            z-index: 1;
+        }
+
+        .sky-logo-box {
+            z-index: 2;
+            margin-bottom: 15px;
+        }
+
+        .paper-plane-icon {
+            font-size: 85px;
+            color: #0077ff;
+            filter: drop-shadow(0 10px 15px rgba(0, 119, 255, 0.3));
+            transform: rotate(-10deg);
+        }
+
+        .brand-title {
+            font-size: 42px;
+            font-weight: 800;
+            color: #0b1c39;
+            letter-spacing: -1px;
+            z-index: 2;
+        }
+
+        .brand-title span {
+            color: #0077ff;
+        }
+
+        .brand-tagline {
+            font-size: 16px;
+            color: #2c3e50;
+            font-weight: 600;
+            margin-top: 5px;
+            z-index: 2;
+        }
+
+        .loader {
+            width: 45px;
+            height: 45px;
+            border: 5px solid #e0efff;
+            border-top: 5px solid #0077ff;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin-top: 60px;
+            z-index: 2;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        /* ================= 2. साइन-इन स्क्रीन (Sign In Screen) ================= */
+        .signin-screen {
+            background: linear-gradient(180deg, #e6f2ff 0%, #ffffff 30%, #ffffff 80%, #d4e8ff 100%);
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+            padding: 30px 25px;
+        }
+
+        .welcome-text {
+            margin-top: 40px;
+            margin-bottom: 30px;
+        }
+
+        .welcome-text h2 {
+            font-size: 26px;
+            color: #0b1c39;
+            font-weight: 700;
+        }
+
+        .welcome-text p {
+            font-size: 14px;
+            color: #555;
+            margin-top: 6px;
+        }
+
+        .google-btn {
+            width: 100%;
+            background: #0077ff;
+            color: white;
+            border: none;
+            padding: 14px 20px;
+            border-radius: 30px;
+            font-size: 16px;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+            cursor: pointer;
+            box-shadow: 0 8px 20px rgba(0, 119, 255, 0.3);
+            transition: 0.3s;
+        }
+
+        .google-btn:hover {
+            background: #005fcc;
+        }
+
+        .google-icon-circle {
+            background: white;
+            width: 28px;
+            height: 28px;
+            border-radius: 50%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            color: #db4437;
+            font-size: 16px;
+            font-weight: bold;
+        }
+
+        .divider {
+            margin: 20px 0;
+            color: #888;
+            font-size: 14px;
+            width: 100%;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .divider::before, .divider::after {
+            content: "";
+            flex: 1;
+            height: 1px;
+            background: #ddd;
+        }
+
+        .terms-text {
+            font-size: 12px;
+            color: #666;
+            line-height: 1.5;
+        }
+
+        .terms-text a {
+            color: #0077ff;
+            text-decoration: none;
+            font-weight: 600;
+        }
+
+        /* ================= 3. चैट होम स्क्रीन (Chats Home) ================= */
+        .chats-header {
+            padding: 18px 20px 10px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background: white;
+        }
+
+        .chats-header i {
+            font-size: 20px;
+            color: #111;
+            cursor: pointer;
+        }
+
+        .chats-header h2 {
+            font-size: 22px;
+            font-weight: 800;
+            color: #0b1c39;
+        }
+
+        .chats-header h2 span {
+            color: #0077ff;
+        }
+
+        .filter-tabs {
+            display: flex;
+            gap: 8px;
+            padding: 10px 20px;
+            overflow-x: auto;
+        }
+
+        .tab {
+            padding: 6px 16px;
+            border-radius: 20px;
+            font-size: 13px;
+            font-weight: 600;
+            background: #f0f4f8;
+            color: #333;
+            cursor: pointer;
+        }
+
+        .tab.active {
+            background: #0077ff;
+            color: white;
+        }
+
+        .chat-list {
+            flex: 1;
+            overflow-y: auto;
+            padding: 5px 15px;
+        }
+
+        .chat-item {
+            display: flex;
+            align-items: center;
+            padding: 10px 5px;
+            border-bottom: 1px solid #f2f5f9;
+            cursor: pointer;
+        }
+
+        .avatar {
+            width: 48px;
+            height: 48px;
+            border-radius: 50%;
+            object-fit: cover;
+            margin-right: 12px;
+            background: #d4e8ff;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-weight: bold;
+            color: #0077ff;
+            font-size: 18px;
+        }
+
+        .chat-info {
+            flex: 1;
+        }
+
+        .chat-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 3px;
+        }
+
+        .chat-name {
+            font-size: 15px;
+            font-weight: 700;
+            color: #111;
+        }
+
+        .chat-time {
+            font-size: 11px;
+            color: #777;
+        }
+
+        .chat-bottom {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .chat-msg {
+            font-size: 13px;
+            color: #666;
+        }
+
+        .badge {
+            background: #0077ff;
+            color: white;
+            font-size: 11px;
+            font-weight: bold;
+            width: 20px;
+            height: 20px;
+            border-radius: 50%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        .bottom-nav {
+            height: 68px;
+            background: white;
+            border-top: 1px solid #eee;
+            display: flex;
+            justify-content: space-around;
+            align-items: center;
+            position: relative;
+            padding: 0 5px;
+        }
+
+        .nav-item {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            font-size: 11px;
+            color: #555;
+            cursor: pointer;
+            gap: 4px;
+            font-weight: 600;
+        }
+
+        .nav-item i {
+            font-size: 18px;
+        }
+
+        .nav-item.active {
+            color: #0077ff;
+        }
+
+        .fab-plus {
+            width: 48px;
+            height: 48px;
+            background: #0077ff;
+            color: white;
+            border-radius: 50%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-size: 22px;
+            box-shadow: 0 6px 15px rgba(0, 119, 255, 0.4);
+            cursor: pointer;
+            margin-top: -10px;
+        }
+
+        /* ================= 4. सेटिंग्स / प्रोफाइल स्क्रीन ================= */
+        .settings-header {
+            padding: 18px 20px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            border-bottom: 1px solid #f0f0f0;
+        }
+
+        .settings-header i {
+            font-size: 18px;
+            color: #111;
+            cursor: pointer;
+        }
+
+        .settings-header h2 {
+            font-size: 18px;
+            font-weight: 700;
+            color: #111;
+            margin-right: 18px;
+        }
+
+        .profile-section {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px 0 15px;
+        }
+
+        .profile-pic-wrapper {
+            position: relative;
+            width: 96px;
+            height: 96px;
+        }
+
+        .profile-pic {
+            width: 100%;
+            height: 100%;
+            border-radius: 50%;
+            object-fit: cover;
+            border: 3px solid #e6f2ff;
+        }
+
+        .camera-btn {
+            position: absolute;
+            bottom: 0;
+            right: 0;
+            width: 30px;
+            height: 30px;
+            background: #0077ff;
+            color: white;
+            border-radius: 50%;
+            border: 2px solid white;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-size: 13px;
+            cursor: pointer;
+        }
+
+        .profile-name {
+            font-size: 20px;
+            font-weight: 700;
+            color: #111;
+            margin-top: 12px;
+        }
+
+        .profile-handle {
+            font-size: 13px;
+            color: #777;
+            margin-top: 2px;
+        }
+
+        .settings-list {
+            flex: 1;
+            overflow-y: auto;
+            padding: 0 20px;
+        }
+
+        .setting-group {
+            margin-bottom: 15px;
+            border-top: 1px solid #f0f4f8;
+            padding-top: 8px;
+        }
+
+        .setting-item {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 10px 0;
+            cursor: pointer;
+        }
+
+        .setting-left {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            font-size: 14px;
+            font-weight: 600;
+            color: #222;
+        }
+
+        .setting-left i {
+            color: #0077ff;
+            font-size: 17px;
+            width: 22px;
+            text-align: center;
+        }
+
+        .setting-item .fa-chevron-right {
+            font-size: 12px;
+            color: #aaa;
+        }
+
+        .logout-container {
+            padding: 12px 20px 20px;
+        }
+
+        .logout-btn {
+            width: 100%;
+            background: #fff0f0;
+            color: #e53935;
+            border: none;
+            padding: 13px;
+            border-radius: 12px;
+            font-size: 15px;
+            font-weight: 700;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 10px;
+            cursor: pointer;
+            transition: 0.2s;
+        }
+
+        .logout-btn:hover {
+            background: #ffe0e0;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- 1. स्प्लैश स्क्रीन (Neon Chat) -->
+    <div class="phone-screen splash-screen">
+        <div class="sky-logo-box">
+            <i class="fa-solid fa-paper-plane paper-plane-icon"></i>
+        </div>
+        <h1 class="brand-title">Neon<span>Chat</span></h1>
+        <p class="brand-tagline">Fly Higher Together</p>
+        <div class="loader"></div>
+        <div class="clouds-bottom"></div>
+    </div>
+
+    <!-- 2. साइन-इन स्क्रीन (Neon Chat) -->
+    <div class="phone-screen signin-screen">
+        <div class="sky-logo-box">
+            <i class="fa-solid fa-paper-plane paper-plane-icon" style="font-size: 70px;"></i>
+        </div>
+        <h1 class="brand-title" style="font-size: 36px;">Neon<span>Chat</span></h1>
+        <p class="brand-tagline">Fly Higher Together</p>
+
+        <div class="welcome-text">
+            <h2>Welcome Back!</h2>
+            <p>Sign in to continue</p>
+        </div>
+
+        <button class="google-btn" id="googleSignInBtn">
+            <div class="google-icon-circle">G</div>
+            <span>Sign in with Google</span>
+        </button>
+
+        <div class="divider">or</div>
+
+        <p class="terms-text">
+            By continuing, you agree to our <br>
+            <a href="#">Terms of Service</a> and <a href="#">Privacy Policy</a>
+        </p>
+    </div>
+
+    <!-- 3. चैट होम स्क्रीन (Neon Chat) -->
+    <div class="phone-screen">
+        <div class="chats-header">
+            <i class="fa-solid fa-bars"></i>
+            <h2>Neon<span>Chat</span></h2>
+            <i class="fa-solid fa-magnifying-glass"></i>
+        </div>
+
+        <div class="filter-tabs">
+            <div class="tab active">All</div>
+            <div class="tab">Friends</div>
+            <div class="tab">Groups</div>
+            <div class="tab">Calls</div>
+        </div>
+
+        <div class="chat-list" id="chatList">
+            <div class="chat-item">
+                <div class="avatar">ZA</div>
+                <div class="chat-info">
+                    <div class="chat-top">
+                        <span class="chat-name">Zain Ali</span>
+                        <span class="chat-time">9:41 AM</span>
+                    </div>
+                    <div class="chat-bottom">
+                        <span class="chat-msg">Hey! How are you?</span>
+                        <span class="badge">2</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="chat-item">
+                <div class="avatar" style="background:#fce4ec; color:#d81b60;">AK</div>
+                <div class="chat-info">
+                    <div class="chat-top">
+                        <span class="chat-name">Ayesha Khan</span>
+                        <span class="chat-time">8:45 AM</span>
+                    </div>
+                    <div class="chat-bottom">
+                        <span class="chat-msg">Sounds good 👍</span>
+                        <span class="badge">1</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="chat-item">
+                <div class="avatar" style="background:#e8f5e9; color:#2e7d32;">NF</div>
+                <div class="chat-info">
+                    <div class="chat-top">
+                        <span class="chat-name">Neon Friends</span>
+                        <span class="chat-time">Yesterday</span>
+                    </div>
+                    <div class="chat-bottom">
+                        <span class="chat-msg">Rizwan: Let's meet!</span>
+                        <span class="badge">5</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="chat-item">
+                <div class="avatar" style="background:#ede7f6; color:#5e35b1;"><i class="fa-solid fa-gamepad"></i></div>
+                <div class="chat-info">
+                    <div class="chat-top">
+                        <span class="chat-name">Gaming Squad</span>
+                        <span class="chat-time">Yesterday</span>
+                    </div>
+                    <div class="chat-bottom">
+                        <span class="chat-msg">Play now 🎮</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="chat-item">
+                <div class="avatar" style="background:#fff3e0; color:#ef6c00;">FG</div>
+                <div class="chat-info">
+                    <div class="chat-top">
+                        <span class="chat-name">Family Group</span>
+                        <span class="chat-time">Sunday</span>
+                    </div>
+                    <div class="chat-bottom">
+                        <span class="chat-msg">Good Morning 😊</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="bottom-nav">
+            <div class="nav-item active">
+                <i class="fa-solid fa-house"></i>
+                <span>Chats</span>
+            </div>
+            <div class="nav-item">
+                <i class="fa-solid fa-user-group"></i>
+                <span>Groups</span>
+            </div>
+            <div class="fab-plus" id="newChatBtn">
+                <i class="fa-solid fa-plus"></i>
+            </div>
+            <div class="nav-item">
+                <i class="fa-solid fa-phone"></i>
+                <span>Calls</span>
+            </div>
+            <div class="nav-item">
+                <i class="fa-solid fa-user"></i>
+                <span>Profile</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- 4. सेटिंग्स और प्रोफाइल स्क्रीन (Neon Chat) -->
+    <div class="phone-screen">
+        <div class="settings-header">
+            <i class="fa-solid fa-arrow-left"></i>
+            <h2>Settings</h2>
+            <div></div>
+        </div>
+
+        <div class="profile-section">
+            <div class="profile-pic-wrapper">
+                <img src="https://via.placeholder.com/100/0077ff/ffffff?text=AB" alt="Profile" class="profile-pic" id="profileImg">
+                <div class="camera-btn">
+                    <i class="fa-solid fa-camera"></i>
+                </div>
+            </div>
+            <div class="profile-name" id="userName">Ayaz Bugti</div>
+            <div class="profile-handle" id="userHandle">@ayazbugti</div>
+        </div>
+
+        <div class="settings-list">
+            <div class="setting-group">
+                <div class="setting-item">
+                    <div class="setting-left">
+                        <i class="fa-solid fa-user"></i>
+                        <span>Profile Settings</span>
+                    </div>
+                    <i class="fa-solid fa-chevron-right"></i>
+                </div>
+                <div class="setting-item">
+                    <div class="setting-left">
+                        <i class="fa-solid fa-lock"></i>
+                        <span>Privacy</span>
+                    </div>
+                    <i class="fa-solid fa-chevron-right"></i>
+                </div>
+                <div class="setting-item">
+                    <div class="setting-left">
+                        <i class="fa-solid fa-shield-halved"></i>
+                        <span>Security</span>
+                    </div>
+                    <i class="fa-solid fa-chevron-right"></i>
+                </div>
+            </div>
+
+            <div class="setting-group">
+                <div class="setting-item">
+                    <div class="setting-left">
+                        <i class="fa-solid fa-bell"></i>
+                        <span>Notifications</span>
+                    </div>
+                    <i class="fa-solid fa-chevron-right"></i>
+                </div>
+                <div class="setting-item">
+                    <div class="setting-left">
+                        <i class="fa-solid fa-comment-dots"></i>
+                        <span>Chat Settings</span>
+                    </div>
+                    <i class="fa-solid fa-chevron-right"></i>
+                </div>
+                <div class="setting-item">
+                    <div class="setting-left">
+                        <i class="fa-solid fa-palette"></i>
+                        <span>Appearance</span>
+                    </div>
+                    <i class="fa-solid fa-chevron-right"></i>
+                </div>
+            </div>
+
+            <div class="setting-group">
+                <div class="setting-item">
+                    <div class="setting-left">
+                        <i class="fa-solid fa-circle-info"></i>
+                        <span>About NeonChat</span>
+                    </div>
+                    <i class="fa-solid fa-chevron-right"></i>
+                </div>
+                <div class="setting-item">
+                    <div class="setting-left">
+                        <i class="fa-solid fa-circle-question"></i>
+                        <span>Help & Support</span>
+                    </div>
+                    <i class="fa-solid fa-chevron-right"></i>
+                </div>
+            </div>
+        </div>
+
+        <div class="logout-container">
+            <button class="logout-btn" id="logoutBtn">
+                <i class="fa-solid fa-arrow-right-from-bracket"></i>
+                <span>Log Out</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- ========================================================== -->
+    <!-- असली FIREBASE + SUPABASE कनेक्शन (JavaScript Module)     -->
+    <!-- ========================================================== -->
+    <script type="module">
+        // 1. FIREBASE IMPORTS
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+        import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+        import { getDatabase, ref, push, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+        // अपना असली Firebase Config यहाँ पेस्ट करें (Firebase Console से)
+        const firebaseConfig = {
+            apiKey: "YOUR_FIREBASE_API_KEY",
+            authDomain: "YOUR_PROJECT.firebaseapp.com",
+            databaseURL: "https://YOUR_PROJECT-default-rtdb.firebaseio.com",
+            projectId: "YOUR_PROJECT_ID",
+            storageBucket: "YOUR_PROJECT.appspot.com",
+            messagingSenderId: "YOUR_SENDER_ID",
+            appId: "YOUR_APP_ID"
+        };
+
+        // Firebase शुरू करें
+        const firebaseApp = initializeApp(firebaseConfig);
+        const auth = getAuth(firebaseApp);
+        const db = getDatabase(firebaseApp);
+        const provider = new GoogleAuthProvider();
+
+        // 2. SUPABASE CONFIGURATION
+        // अपना असली Supabase URL और ANON KEY यहाँ पेस्ट करें (Supabase Dashboard से)
+        const SUPABASE_URL = "https://YOUR_PROJECT_REF.supabase.co";
+        const SUPABASE_ANON_KEY = "YOUR_SUPABASE_ANON_KEY";
+        const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+        // ==========================================
+        // गूगल से साइन-इन (Firebase Auth + Supabase Sync)
+        // ==========================================
+        document.getElementById("googleSignInBtn").addEventListener("click", async () => {
+            try {
+                const result = await signInWithPopup(auth, provider);
+                const user = result.user;
+
+                // प्रोफाइल अपडेट करें
+                document.getElementById("userName").innerText = user.displayName;
+                document.getElementById("userHandle").innerText = "@" + user.email.split("@")[0];
+                if(user.photoURL) document.getElementById("profileImg").src = user.photoURL;
+
+                // Supabase में यूज़र का डेटा सेव/अपडेट करें
+                await supabase.from('users').upsert({
+                    uid: user.uid,
+                    name: user.displayName,
+                    email: user.email,
+                    avatar_url: user.photoURL
+                });
+
+                alert("NeonChat में लॉगिन सफल रहा: " + user.displayName);
+            } catch (error) {
+                console.error("Login Error:", error);
+                alert("लॉगिन करने के लिए ऊपर अपनी असली Firebase API Keys डालें।");
+            }
+        });
+
+        // ==========================================
+        // लॉग आउट बटन (Firebase Sign Out)
+        // ==========================================
+        document.getElementById("logoutBtn").addEventListener("click", async () => {
+            try {
+                await signOut(auth);
+                alert("आप NeonChat से लॉग आउट हो गए हैं।");
+            } catch (error) {
+                console.error("Logout Error:", error);
+            }
+        });
+
+        // ==========================================
+        // नया चैट भेजने का उदाहरण (Firebase + Supabase दोनों में सेव)
+        // ==========================================
+        document.getElementById("newChatBtn").addEventListener("click", async () => {
+            const msg = prompt("नया मैसेज लिखें (NeonChat):");
+            if (!msg) return;
+
+            // Firebase Realtime Database में सेव करें
+            try {
+                await push(ref(db, 'chats'), {
+                    sender: "Ayaz Bugti",
+                    message: msg,
+                    timestamp: Date.now()
+                });
+            } catch (e) { console.log("Firebase key missing"); }
+
+            // Supabase Table में भी सेव करें
+            try {
+                await supabase.from('messages').insert([
+                    { sender: "Ayaz Bugti", content: msg }
+                ]);
+            } catch (e) { console.log("Supabase key missing"); }
+
+            alert("मैसेज भेज दिया गया: " + msg);
+        });
+    </script>
+
+</body>
+</html>

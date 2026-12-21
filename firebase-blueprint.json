@@ -1,0 +1,236 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Live user profile synced across all devices.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "username": { "type": "string" },
+        "usernameLower": { "type": "string" },
+        "email": { "type": "string" },
+        "bio": { "type": "string" },
+        "avatarUrl": { "type": "string" },
+        "avatarMediaPath": { "type": "string" },
+        "avatarMediaVersion": { "type": "integer" },
+        "profileVersion": { "type": "integer" },
+        "role": { "type": "string", "enum": ["USER", "ADMIN"] },
+        "isBanned": { "type": "boolean" },
+        "verified": { "type": "boolean" },
+        "online": { "type": "boolean" },
+        "showOnlineStatus": { "type": "boolean" },
+        "profileVisibility": { "type": "string", "enum": ["everyone", "selected", "nobody"] },
+        "profileMaxAllowed": { "type": "integer" },
+        "profileAllowedUids": { "type": "array" },
+        "darkModeEnabled": { "type": "boolean" },
+        "notificationsEnabled": { "type": "boolean" },
+        "readReceiptsEnabled": { "type": "boolean" },
+        "lastSeen": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "username", "usernameLower", "email", "isBanned", "profileVersion", "createdAt", "updatedAt"]
+    },
+    "UsernameReservation": {
+      "title": "UsernameReservation",
+      "description": "Atomic unique username index mapping lowercase username to UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "MediaBlob": {
+      "title": "MediaBlob",
+      "description": "Compressed WebP/JPEG Base64 media document strictly under 350KB.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "base64Data": { "type": "string" },
+        "byteSize": { "type": "integer" },
+        "mediaVersion": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "mimeType", "base64Data", "byteSize", "mediaVersion", "updatedAt"]
+    },
+    "DeviceToken": {
+      "title": "DeviceToken",
+      "description": "FCM token registered per user device.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "fcmToken": { "type": "string" },
+        "platform": { "type": "string" },
+        "appVersion": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "deviceId", "fcmToken", "platform", "updatedAt"]
+    },
+    "ChatThread": {
+      "title": "ChatThread",
+      "description": "1-to-1 chat thread between two authenticated users.",
+      "type": "object",
+      "properties": {
+        "participantIds": { "type": "array" },
+        "lastMessageText": { "type": "string" },
+        "lastMessageSenderId": { "type": "string" },
+        "lastMessageStatus": { "type": "string", "enum": ["", "sending", "sent", "delivered", "read"] },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "typingUid": { "type": "string" },
+        "unreadBy": { "type": "string" },
+        "unreadCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantIds", "lastMessageText", "lastMessageSenderId", "unreadCount", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Real-time message inside a chat with deduplication and read status.",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "participantIds": { "type": "array" },
+        "text": { "type": "string" },
+        "imageUrl": { "type": "string" },
+        "mediaDocPath": { "type": "string" },
+        "mediaVersion": { "type": "integer" },
+        "messageType": { "type": "string", "enum": ["TEXT", "IMAGE", "VOICE"] },
+        "audioDurationSec": { "type": "integer" },
+        "viewOnce": { "type": "boolean" },
+        "openedByReceiver": { "type": "boolean" },
+        "openedAt": { "type": "string", "format": "date-time" },
+        "deleted": { "type": "boolean" },
+        "edited": { "type": "boolean" },
+        "editedAt": { "type": "string", "format": "date-time" },
+        "starred": { "type": "boolean" },
+        "pinned": { "type": "boolean" },
+        "translation": { "type": "string" },
+        "replyToId": { "type": "string" },
+        "replyToText": { "type": "string" },
+        "replyToSenderName": { "type": "string" },
+        "clientTempId": { "type": "string" },
+        "status": { "type": "string", "enum": ["sending", "sent", "delivered", "read"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "deliveredAt": { "type": "string", "format": "date-time" },
+        "readAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chatId", "senderId", "participantIds", "text", "clientTempId", "status", "createdAt"]
+    },
+    "StoryItem": {
+      "title": "StoryItem",
+      "description": "24-hour expiring text, photo, or short video story.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "storyType": { "type": "string", "enum": ["TEXT", "IMAGE", "VIDEO"] },
+        "text": { "type": "string" },
+        "gradientIndex": { "type": "integer" },
+        "imageUrl": { "type": "string" },
+        "mediaDocPath": { "type": "string" },
+        "mediaVersion": { "type": "integer" },
+        "rotationDeg": { "type": "integer" },
+        "cropContain": { "type": "boolean" },
+        "audience": { "type": "string", "enum": ["CONTACTS", "CLOSE_FRIENDS"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "storyType", "createdAt", "expiresAt"]
+    },
+    "StoryViewer": {
+      "title": "StoryViewer",
+      "description": "Seen receipt and reactions (like, follow, sticker, reply) written by each viewer.",
+      "type": "object",
+      "properties": {
+        "viewerUid": { "type": "string" },
+        "viewedAt": { "type": "string", "format": "date-time" },
+        "liked": { "type": "boolean" },
+        "followed": { "type": "boolean" },
+        "sticker": { "type": "string" },
+        "lastReply": { "type": "string" },
+        "interactedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["viewerUid", "viewedAt"]
+    },
+    "AppBanner": {
+      "title": "AppBanner",
+      "description": "Global admin-controlled banner metadata with strict cache-busting mediaVersion.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "imageUrl": { "type": "string" },
+        "mediaDocPath": { "type": "string" },
+        "mediaVersion": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "mediaVersion", "active", "updatedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Global announcement published by the sole admin.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "priority": { "type": "string", "enum": ["NORMAL", "IMPORTANT"] },
+        "authorUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "body", "priority", "authorUid", "createdAt"]
+    },
+    "AdminReport": {
+      "title": "AdminReport",
+      "description": "User reports, feedback, and alerts synced to admin inbox.",
+      "type": "object",
+      "properties": {
+        "reporterUid": { "type": "string" },
+        "reporterEmail": { "type": "string" },
+        "category": { "type": "string", "enum": ["REPORT", "FEEDBACK", "ALERT"] },
+        "subject": { "type": "string" },
+        "details": { "type": "string" },
+        "targetUid": { "type": "string" },
+        "resolved": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterUid", "category", "subject", "details", "resolved", "createdAt"]
+    },
+    "BlockRecord": {
+      "title": "BlockRecord",
+      "description": "Synced mutual block record keyed as blockerUid__blockedUid.",
+      "type": "object",
+      "properties": {
+        "blockerUid": { "type": "string" },
+        "blockedUid": { "type": "string" },
+        "participantIds": { "type": "array" },
+        "blocked": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockerUid", "blockedUid", "participantIds", "blocked", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Live user profiles." },
+    "/users/{uid}/media/{mediaId}": { "schema": { "$ref": "#/entities/MediaBlob" }, "description": "Compressed avatar media doc." },
+    "/users/{uid}/devices/{deviceId}": { "schema": { "$ref": "#/entities/DeviceToken" }, "description": "FCM device tokens." },
+    "/usernames/{usernameLower}": { "schema": { "$ref": "#/entities/UsernameReservation" }, "description": "Atomic unique username reservations." },
+    "/chats/{chatId}": { "schema": { "$ref": "#/entities/ChatThread" }, "description": "1-to-1 chat threads." },
+    "/chats/{chatId}/messages/{messageId}": { "schema": { "$ref": "#/entities/ChatMessage" }, "description": "Real-time chat messages." },
+    "/chats/{chatId}/media/{mediaId}": { "schema": { "$ref": "#/entities/MediaBlob" }, "description": "Compressed chat image blobs." },
+    "/stories/{storyId}": { "schema": { "$ref": "#/entities/StoryItem" }, "description": "24h expiring stories." },
+    "/stories/{storyId}/viewers/{viewerUid}": { "schema": { "$ref": "#/entities/StoryViewer" }, "description": "Story seen receipts." },
+    "/stories/{storyId}/media/{mediaId}": { "schema": { "$ref": "#/entities/MediaBlob" }, "description": "Compressed story image blobs." },
+    "/config/app_banner": { "schema": { "$ref": "#/entities/AppBanner" }, "description": "Global banner metadata." },
+    "/config/app_banner_media": { "schema": { "$ref": "#/entities/MediaBlob" }, "description": "Compressed global banner media doc." },
+    "/announcements/{announcementId}": { "schema": { "$ref": "#/entities/Announcement" }, "description": "Global admin announcements." },
+    "/admin_inbox/{reportId}": { "schema": { "$ref": "#/entities/AdminReport" }, "description": "Admin reports & feedback inbox." },
+    "/blocks/{blockId}": { "schema": { "$ref": "#/entities/BlockRecord" }, "description": "Synced mutual block records." }
+  }
+}
