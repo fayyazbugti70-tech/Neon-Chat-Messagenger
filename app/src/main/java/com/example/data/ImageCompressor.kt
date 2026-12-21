@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
@@ -11,7 +12,9 @@ import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.FileInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -26,8 +29,9 @@ data class CompressedImageResult(
 object ImageCompressor {
 
     /**
-     * Reads any small or multi-MB gallery photo from Android Photo Picker, applies EXIF rotation,
-     * downscales proportionally, and iteratively compresses to WebP/JPEG strictly under [maxRawBytes].
+     * Reads any small or multi-MB gallery photo from Android Photo Picker in a single pass
+     * (with FileDescriptor + ImageDecoder fallbacks for HEIC/cloud URIs), applies EXIF rotation,
+     * downscales proportionally, and iteratively compresses to WebP strictly under [maxRawBytes].
      */
     suspend fun compressUri(
         context: Context,
@@ -36,38 +40,33 @@ object ImageCompressor {
         maxRawBytes: Int = MAX_MEDIA_RAW_BYTES,
     ): Result<CompressedImageResult> = withContext(Dispatchers.IO) {
         try {
-            val contentResolver = context.contentResolver
-
-            // 1. Decode bounds first so multi-MB camera photos never OOM
-            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, boundsOpts)
-            } ?: return@withContext Result.failure(IllegalStateException("Unable to read selected image."))
-
-            val rawW = boundsOpts.outWidth
-            val rawH = boundsOpts.outHeight
-            if (rawW <= 0 || rawH <= 0) {
-                return@withContext Result.failure(IllegalArgumentException("Unsupported or corrupted image file."))
+            val rawBytes = readUriBytesSafely(context, uri)
+            var decodedViaImageDecoder = false
+            val decoded = if (rawBytes != null && rawBytes.isNotEmpty()) {
+                decodeBitmapFromBytes(rawBytes, maxDimension)
+            } else {
+                null
+            } ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                decodedViaImageDecoder = true
+                decodeWithImageDecoder(context, uri, maxDimension)
+            } else {
+                null
+            }
+            if (decoded == null) {
+                return@withContext Result.failure(
+                    IllegalStateException("Unable to read selected image. Try picking another photo.")
+                )
             }
 
-            var inSampleSize = 1
-            while (maxOf(rawW / inSampleSize, rawH / inSampleSize) > maxDimension * 2) {
-                inSampleSize *= 2
+            var bitmap: Bitmap = decoded
+
+            // Apply EXIF orientation only when decoded via BitmapFactory (ImageDecoder auto-rotates)
+            if (!decodedViaImageDecoder && rawBytes != null && rawBytes.isNotEmpty()) {
+                val orientation = readExifOrientation(rawBytes)
+                bitmap = applyExifRotation(bitmap, orientation)
             }
 
-            val decodeOpts = BitmapFactory.Options().apply {
-                this.inSampleSize = inSampleSize
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            var bitmap = contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, decodeOpts)
-            } ?: return@withContext Result.failure(IllegalStateException("Failed to decode image."))
-
-            // 2. Apply EXIF orientation so portrait camera photos are never sideways
-            val orientation = readExifOrientation(context, uri)
-            bitmap = applyExifRotation(bitmap, orientation)
-
-            // 3. Initial proportional scale
+            // Proportional scale to maxDimension
             val (scaledW, scaledH) = computeScaledDimensions(bitmap.width, bitmap.height, maxDimension)
             if (scaledW != bitmap.width || scaledH != bitmap.height) {
                 val scaled = Bitmap.createScaledBitmap(bitmap, scaledW, scaledH, true)
@@ -75,7 +74,7 @@ object ImageCompressor {
                 bitmap = scaled
             }
 
-            // 4. Iteratively compress & shrink if needed until strictly under maxRawBytes
+            // Iteratively compress & shrink if needed until strictly under maxRawBytes
             val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 Bitmap.CompressFormat.WEBP_LOSSY
             } else {
@@ -128,6 +127,64 @@ object ImageCompressor {
         }
     }
 
+    private fun readUriBytesSafely(context: Context, uri: Uri): ByteArray? {
+        val resolver = context.contentResolver
+        val fromStream = runCatching {
+            resolver.openInputStream(uri)?.use { it.readBytes() }
+        }.getOrNull()
+        if (fromStream != null && fromStream.isNotEmpty()) return fromStream
+
+        return runCatching {
+            resolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                FileInputStream(pfd.fileDescriptor).use { it.readBytes() }
+            }
+        }.getOrNull()
+    }
+
+    private fun decodeBitmapFromBytes(rawBytes: ByteArray, maxDimension: Int): Bitmap? {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
+        val rawW = boundsOpts.outWidth
+        val rawH = boundsOpts.outHeight
+        if (rawW > 0 && rawH > 0) {
+            var inSampleSize = 1
+            while (maxOf(rawW / inSampleSize, rawH / inSampleSize) > maxDimension * 2) {
+                inSampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                this.inSampleSize = inSampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)?.let { return it }
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                val source = ImageDecoder.createSource(java.nio.ByteBuffer.wrap(rawBytes))
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.isMutableRequired = true
+                    val (w, h) = computeScaledDimensions(info.size.width, info.size.height, maxDimension * 2)
+                    decoder.setTargetSize(w, h)
+                }
+            }.getOrNull()
+        } else {
+            null
+        }
+    }
+
+    private fun decodeWithImageDecoder(context: Context, uri: Uri, maxDimension: Int): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        return runCatching {
+            val source = ImageDecoder.createSource(context.contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.isMutableRequired = true
+                val (w, h) = computeScaledDimensions(info.size.width, info.size.height, maxDimension * 2)
+                decoder.setTargetSize(w, h)
+            }
+        }.getOrNull()
+    }
+
     private fun compressWithinBudget(
         bitmap: Bitmap,
         format: Bitmap.CompressFormat,
@@ -145,14 +202,14 @@ object ImageCompressor {
         return baos.toByteArray()
     }
 
-    private fun readExifOrientation(context: Context, uri: Uri): Int {
+    private fun readExifOrientation(rawBytes: ByteArray): Int {
         return try {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
+            ByteArrayInputStream(rawBytes).use { stream ->
                 ExifInterface(stream).getAttributeInt(
                     ExifInterface.TAG_ORIENTATION,
                     ExifInterface.ORIENTATION_NORMAL,
                 )
-            } ?: ExifInterface.ORIENTATION_NORMAL
+            }
         } catch (_: Exception) {
             ExifInterface.ORIENTATION_NORMAL
         }
@@ -242,26 +299,33 @@ object ImageCompressor {
             try {
                 val resolver = context.contentResolver
                 val mimeType = resolver.getType(uri)?.takeIf { it.startsWith("video/") } ?: "video/mp4"
-                val bytes = resolver.openInputStream(uri)?.use { stream ->
+                val hardCap = if (isCloudinaryConfigured()) 12 * 1024 * 1024 else MAX_MEDIA_RAW_BYTES
+                val readFromStream: (java.io.InputStream) -> ByteArray = { stream ->
                     val out = ByteArrayOutputStream()
                     val buf = ByteArray(16 * 1024)
                     var total = 0
-                    val hardCap = if (isCloudinaryConfigured()) 12 * 1024 * 1024 else MAX_MEDIA_RAW_BYTES
                     while (true) {
                         val read = stream.read(buf)
                         if (read <= 0) break
                         total += read
                         if (total > hardCap) {
-                            return@withContext Result.failure(
-                                IllegalStateException(
-                                    "Free Spark plan stores videos up to 220 KB directly in Firestore. Pick a shorter clip or photo, or configure free Cloudinary in Secrets."
-                                )
+                            throw IllegalStateException(
+                                if (isCloudinaryConfigured()) {
+                                    "Video exceeds the 12 MB upload limit. Pick a shorter clip."
+                                } else {
+                                    "Video exceeds 220 KB Spark limit. Pick a shorter clip or photo, or configure free Cloudinary in Secrets."
+                                }
                             )
                         }
                         out.write(buf, 0, read)
                     }
                     out.toByteArray()
-                } ?: return@withContext Result.failure(IllegalStateException("Unable to read selected video."))
+                }
+                val bytes = resolver.openInputStream(uri)?.use(readFromStream)
+                    ?: resolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                        FileInputStream(pfd.fileDescriptor).use(readFromStream)
+                    }
+                    ?: return@withContext Result.failure(IllegalStateException("Unable to read selected video."))
 
                 if (bytes.isEmpty()) {
                     return@withContext Result.failure(IllegalArgumentException("Selected video file is empty."))

@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.graphics.drawable.ColorDrawable
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.net.Uri
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
@@ -39,6 +42,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -67,6 +72,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -82,6 +88,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -92,6 +99,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import coil.compose.AsyncImage
 import com.example.data.MediaCache
 import com.example.data.StoryItem
@@ -156,27 +164,48 @@ fun StoryEditorDialog(
                 .systemBarsPadding()
                 .imePadding(),
         ) {
+            ForceOpaqueBlackDialogWindow()
+
             // Centered full uncropped media preview stage
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(Color.Black)
                     .padding(top = 68.dp, bottom = 132.dp, start = 8.dp, end = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 if (isVideo) {
+                    var previewPlayerRef by remember(mediaUri) { mutableStateOf<VideoView?>(null) }
+                    DisposableEffect(mediaUri) {
+                        onDispose {
+                            previewPlayerRef?.stopPlayback()
+                            previewPlayerRef = null
+                        }
+                    }
                     AndroidView(
                         factory = { ctx ->
                             VideoView(ctx).apply {
+                                setBackgroundColor(android.graphics.Color.BLACK)
+                                setAudioAttributes(
+                                    AudioAttributes.Builder()
+                                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                                        .build()
+                                )
                                 setVideoURI(mediaUri)
                                 setOnPreparedListener { mp ->
                                     mp.isLooping = true
-                                    mp.setVolume(0f, 0f)
+                                    mp.setVolume(1f, 1f)
+                                    mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
                                     start()
                                 }
+                                setOnErrorListener { _, _, _ -> true }
+                                previewPlayerRef = this
                             }
                         },
                         modifier = Modifier
                             .fillMaxSize()
+                            .background(Color.Black)
                             .clip(RoundedCornerShape(14.dp))
                             .graphicsLayer { rotationZ = animatedRotation },
                     )
@@ -187,6 +216,7 @@ fun StoryEditorDialog(
                         contentScale = if (cropContain) ContentScale.Fit else ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
+                            .background(Color.Black)
                             .clip(RoundedCornerShape(14.dp))
                             .graphicsLayer { rotationZ = animatedRotation },
                     )
@@ -505,11 +535,13 @@ fun StoryViewerDialog(
     val grad = StoryGradients.getOrElse(story.gradientIndex.toInt()) { StoryGradients.first() }
 
     var isPaused by remember { mutableStateOf(false) }
+    var isMuted by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     var showViewsSheet by remember { mutableStateOf(false) }
     var replyText by remember(story.id) { mutableStateOf("") }
     var burstEmoji by remember { mutableStateOf<String?>(null) }
     var durationMs by remember(story.id) { mutableIntStateOf(6000) }
+    var videoError by remember(story.id) { mutableStateOf(false) }
 
     // Video playback file cache for Spark-plan Base64 videos
     val context = LocalContext.current
@@ -579,10 +611,13 @@ fun StoryViewerDialog(
                 .systemBarsPadding()
                 .imePadding(),
         ) {
+            ForceOpaqueBlackDialogWindow()
+
             // Media Stage (tap left/right to navigate, press-and-hold center to pause)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(if (story.storyType == "TEXT") Color.Transparent else Color.Black)
                     .pointerInput(story.id, queue.size) {
                         detectTapGestures(
                             onPress = {
@@ -617,6 +652,7 @@ fun StoryViewerDialog(
                             contentScale = if (story.cropContain) ContentScale.Fit else ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxSize()
+                                .background(Color.Black)
                                 .graphicsLayer { rotationZ = story.rotationDeg.toFloat() },
                         )
                     }
@@ -626,20 +662,57 @@ fun StoryViewerDialog(
                             localVideoFile != null -> Uri.fromFile(localVideoFile)
                             else -> null
                         }
-                        if (videoSourceUri != null) {
+                        if (videoError) {
+                            Text(
+                                text = "Unable to play this video story.",
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodyMedium,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(24.dp),
+                            )
+                        } else if (videoSourceUri != null) {
+                            var activeMediaPlayer by remember(story.id) { mutableStateOf<MediaPlayer?>(null) }
+                            var activeVideoView by remember(story.id) { mutableStateOf<VideoView?>(null) }
+                            DisposableEffect(story.id) {
+                                onDispose {
+                                    activeVideoView?.stopPlayback()
+                                    activeVideoView = null
+                                    activeMediaPlayer = null
+                                }
+                            }
+                            LaunchedEffect(isMuted, activeMediaPlayer) {
+                                val vol = if (isMuted) 0f else 1f
+                                runCatching { activeMediaPlayer?.setVolume(vol, vol) }
+                            }
                             AndroidView(
                                 factory = { ctx ->
                                     VideoView(ctx).apply {
+                                        setBackgroundColor(android.graphics.Color.BLACK)
+                                        setAudioAttributes(
+                                            AudioAttributes.Builder()
+                                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                                                .build()
+                                        )
                                         setVideoURI(videoSourceUri)
                                         setOnPreparedListener { mp ->
+                                            activeMediaPlayer = mp
                                             val realMs = mp.duration.takeIf { it > 0 } ?: 10000
                                             durationMs = realMs.coerceIn(2000, 60000)
                                             mp.isLooping = false
+                                            val vol = if (isMuted) 0f else 1f
+                                            mp.setVolume(vol, vol)
+                                            mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
                                             start()
+                                        }
+                                        setOnErrorListener { _, _, _ ->
+                                            videoError = true
+                                            true
                                         }
                                         setOnCompletionListener {
                                             if (currentIndex + 1 < queue.size) currentIndex += 1 else onDismiss()
                                         }
+                                        activeVideoView = this
                                     }
                                 },
                                 update = { vv ->
@@ -648,6 +721,7 @@ fun StoryViewerDialog(
                                 },
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .background(Color.Black)
                                     .graphicsLayer { rotationZ = story.rotationDeg.toFloat() },
                             )
                         } else {
@@ -787,6 +861,18 @@ fun StoryViewerDialog(
                             fontSize = 12.sp,
                             maxLines = 1,
                         )
+                    }
+                    if (story.storyType == "VIDEO") {
+                        IconButton(
+                            onClick = { isMuted = !isMuted },
+                            modifier = Modifier.testTag("story_viewer_mute_toggle"),
+                        ) {
+                            Icon(
+                                imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = if (isMuted) "Unmute story video" else "Mute story video",
+                                tint = Color.White,
+                            )
+                        }
                     }
                     Box {
                         IconButton(onClick = { showMenu = true }, modifier = Modifier.testTag("story_viewer_menu")) {
@@ -1164,5 +1250,15 @@ fun StoryViewerDialog(
                 Spacer(Modifier.height(14.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun ForceOpaqueBlackDialogWindow() {
+    val view = LocalView.current
+    SideEffect {
+        val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+        window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.BLACK))
+        window.setDimAmount(1f)
     }
 }

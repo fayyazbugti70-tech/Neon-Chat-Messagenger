@@ -1513,14 +1513,18 @@ class ChatRepository(
             val uid = requireUserId()
             val storyRef = db.collection("stories").document()
             path = storyRef.path
-            val cloudUrl = ImageCompressor.uploadVideoToCloudinaryIfConfigured(video).getOrNull()
+            val cloudResult = ImageCompressor.uploadVideoToCloudinaryIfConfigured(video)
+            val cloudUrl = cloudResult.getOrNull()
             var imageUrl = ""
             var mediaDocPath = ""
             if (!cloudUrl.isNullOrBlank()) {
                 imageUrl = cloudUrl
             } else {
-                require(video.base64.isNotEmpty()) {
-                    "Video exceeds free Spark-plan Firestore limit (220 KB). Please pick a shorter clip or photo."
+                if (video.base64.isEmpty()) {
+                    val cloudErr = cloudResult.exceptionOrNull()?.message
+                    throw IllegalStateException(
+                        cloudErr ?: "Video exceeds 220 KB Spark limit. Configure Cloudinary cloudName and uploadPreset in Secrets."
+                    )
                 }
                 mediaDocPath = "stories/${storyRef.id}/media/video"
                 db.document(mediaDocPath).set(

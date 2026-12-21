@@ -342,7 +342,7 @@ fun LiveUserAvatar(
                 imageUrl = profile?.avatarUrl.orEmpty(),
                 mediaDocPath = profile?.avatarMediaPath.orEmpty(),
                 mediaVersion = profile?.avatarMediaVersion ?: 0L,
-                updatedAtMillis = profile?.avatarUpdatedMillis ?: 0L,
+                updatedAtMillis = if ((profile?.avatarMediaVersion ?: 0L) > 0L) 0L else (profile?.avatarUpdatedMillis ?: 0L),
                 contentDescription = "$name avatar",
                 modifier = Modifier
                     .fillMaxSize()
@@ -416,16 +416,21 @@ fun StoryRainbowRing(
     seen: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "story_ring_spin")
-    val angle by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "story_ring_angle",
-    )
+    val angle = if (active && !seen) {
+        val infiniteTransition = rememberInfiniteTransition(label = "story_ring_spin")
+        val animatedAngle by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 3200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "story_ring_angle",
+        )
+        animatedAngle
+    } else {
+        0f
+    }
 
     Box(
         modifier = Modifier.size(size),
@@ -443,7 +448,7 @@ fun StoryRainbowRing(
                 }
             } else {
                 drawCircle(
-                    color = if (seen) SeenGray else Color(0xFF272C38),
+                    color = if (seen) Color(0xFF475569) else Color(0xFF272C38),
                     style = Stroke(width = strokePx),
                     radius = (this.size.minDimension - strokePx) / 2f,
                 )

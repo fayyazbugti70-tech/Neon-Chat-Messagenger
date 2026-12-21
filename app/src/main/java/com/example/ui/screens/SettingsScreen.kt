@@ -126,19 +126,19 @@ fun SettingsScreen(
     val avatarPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null && profile != null) {
-            val safeName = profile.displayName.ifBlank {
+        if (uri != null) {
+            val safeName = profile?.displayName.orEmpty().ifBlank {
                 viewModel.initialDisplayName.ifBlank {
                     viewModel.currentUserEmail.substringBefore("@").ifBlank { "Neon User" }
                 }
             }
-            val safeUsername = profile.username.ifBlank {
+            val safeUsername = profile?.username.orEmpty().ifBlank {
                 "user_${viewModel.currentUserId.take(6).lowercase()}"
             }
             viewModel.saveProfile(
                 displayName = safeName,
                 rawUsername = safeUsername,
-                bio = profile.bio,
+                bio = profile?.bio.orEmpty(),
                 avatarUri = uri,
             )
         }
