@@ -99,6 +99,7 @@ jobs:
       - name: Sync download/neon-chat-latest.apk and download/version.json
         run: |
           mkdir -p download
+          rm -f download/*.apk
           cp app/build/outputs/apk/debug/app-debug.apk download/neon-chat-latest.apk
           python3 - <<'PY'
           import datetime, hashlib, json, os
