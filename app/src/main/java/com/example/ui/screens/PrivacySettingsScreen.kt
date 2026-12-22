@@ -75,6 +75,7 @@ import com.example.data.normalizeUsername
 import com.example.ui.NeonChatViewModel
 import com.example.ui.components.BlueTickBadge
 import com.example.ui.components.LiveUserAvatar
+import com.example.ui.components.NeonIcons
 
 private val SkyDeep = Color(0xFF0369A1)
 private val SkyDark = Color(0xFF0284C7)
@@ -221,7 +222,7 @@ fun PrivacySettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Shield,
+                            imageVector = NeonIcons.AdminShieldFilled,
                             contentDescription = null,
                             tint = Color.White,
                             modifier = Modifier.size(14.dp),

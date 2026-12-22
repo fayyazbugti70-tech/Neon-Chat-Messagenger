@@ -220,6 +220,47 @@ service cloud.firestore {
              !exists(/databases/$(database)/documents/blocks/$(uidB + '__' + uidA));
     }
 
+    function isTargetAdmin(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid)) && (
+        ('email' in get(/databases/$(database)/documents/users/$(uid)).data &&
+         get(/databases/$(database)/documents/users/$(uid)).data.email == 'ayazbugti100@gmail.com') ||
+        ('role' in get(/databases/$(database)/documents/users/$(uid)).data &&
+         get(/databases/$(database)/documents/users/$(uid)).data.role == 'ADMIN')
+      );
+    }
+
+    function isValidUserReportSummary(data, targetUid) {
+      return data.targetUid == targetUid &&
+             data.uniqueReportCount is int &&
+             data.uniqueReportCount >= 1 &&
+             data.uniqueReportCount <= 1000 &&
+             data.reporterUids is list &&
+             data.reporterUids.size() >= 1 &&
+             data.reporterUids.size() <= 50 &&
+             data.autoBanThreshold is int &&
+             data.autoBanThreshold >= 10 &&
+             data.autoBanThreshold <= 15 &&
+             data.reasons is list &&
+             data.reasons.size() <= 50 &&
+             (data.status == 'active' || data.status == 'banned') &&
+             (!('autoBannedAt' in data) || isValidTimestamp(data.autoBannedAt)) &&
+             isValidTimestamp(data.lastReportedAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isAutoBanVerified(uid) {
+      return existsAfter(/databases/$(database)/documents/user_reports/$(uid)) &&
+             getAfter(/databases/$(database)/documents/user_reports/$(uid)).data.autoBanThreshold is int &&
+             getAfter(/databases/$(database)/documents/user_reports/$(uid)).data.autoBanThreshold >= 10 &&
+             getAfter(/databases/$(database)/documents/user_reports/$(uid)).data.autoBanThreshold <= 15 &&
+             getAfter(/databases/$(database)/documents/user_reports/$(uid)).data.uniqueReportCount is int &&
+             getAfter(/databases/$(database)/documents/user_reports/$(uid)).data.uniqueReportCount >= 10 &&
+             getAfter(/databases/$(database)/documents/user_reports/$(uid)).data.uniqueReportCount >= getAfter(/databases/$(database)/documents/user_reports/$(uid)).data.autoBanThreshold &&
+             getAfter(/databases/$(database)/documents/user_reports/$(uid)).data.reporterUids is list &&
+             getAfter(/databases/$(database)/documents/user_reports/$(uid)).data.reporterUids.size() >= getAfter(/databases/$(database)/documents/user_reports/$(uid)).data.autoBanThreshold &&
+             getAfter(/databases/$(database)/documents/user_reports/$(uid)).data.status == 'banned';
+    }
+
     // --- 1. Atomic Unique Username Reservations ---
     match /usernames/{usernameLower} {
       allow get: if isSignedIn();
@@ -293,7 +334,15 @@ service cloud.firestore {
                           ])) ||
                          // Sole Admin can ban/unban (with optional reason) or toggle blue-tick verified badge on any user
                          (isAdmin() &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['isBanned', 'banReason', 'verified', 'updatedAt']))
+                          incoming().diff(existing()).affectedKeys().hasOnly(['isBanned', 'banReason', 'verified', 'updatedAt'])) ||
+                         // Automatic backend-verified report threshold ban (10-15 unique reports, never admin)
+                         (isNotBanned() &&
+                          request.auth.uid != uid &&
+                          !isTargetAdmin(uid) &&
+                          incoming().isBanned == true &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['isBanned', 'banReason', 'updatedAt']) &&
+                          isBoundedString(incoming().banReason, 1, 300) &&
+                          isAutoBanVerified(uid))
                        );
 
       allow delete: if isAdmin();
@@ -575,6 +624,77 @@ service cloud.firestore {
       allow delete: if isValidId(blockId) &&
                        isSignedIn() &&
                        (resource == null || existing().blockerUid == request.auth.uid || isAdmin());
+    }
+
+    // --- 9. Unique Report Tracking & Auto-Ban Audit (10-15 Threshold, Max 15) ---
+    match /user_reports/{targetUid} {
+      allow get: if isValidId(targetUid) && isSignedIn();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(targetUid) &&
+                       isNotBanned() &&
+                       request.auth.uid != targetUid &&
+                       incoming().keys().hasAll([
+                         'targetUid', 'uniqueReportCount', 'reporterUids',
+                         'autoBanThreshold', 'reasons', 'status', 'lastReportedAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'targetUid', 'uniqueReportCount', 'reporterUids',
+                         'autoBanThreshold', 'reasons', 'status', 'autoBannedAt', 'lastReportedAt', 'updatedAt'
+                       ]) &&
+                       isValidUserReportSummary(incoming(), targetUid) &&
+                       incoming().uniqueReportCount == 1 &&
+                       incoming().reporterUids.size() == 1 &&
+                       incoming().reporterUids[0] == request.auth.uid &&
+                       incoming().status == 'active' &&
+                       existsAfter(/databases/$(database)/documents/user_reports/$(targetUid)/reporters/$(request.auth.uid));
+
+      allow update: if isValidId(targetUid) &&
+                       (
+                         isAdmin() ||
+                         (
+                           isNotBanned() &&
+                           request.auth.uid != targetUid &&
+                           isValidUserReportSummary(incoming(), targetUid) &&
+                           !exists(/databases/$(database)/documents/user_reports/$(targetUid)/reporters/$(request.auth.uid)) &&
+                           existsAfter(/databases/$(database)/documents/user_reports/$(targetUid)/reporters/$(request.auth.uid)) &&
+                           !(request.auth.uid in existing().reporterUids) &&
+                           incoming().reporterUids.hasAll(existing().reporterUids) &&
+                           incoming().reporterUids.size() == existing().reporterUids.size() + 1 &&
+                           (request.auth.uid in incoming().reporterUids) &&
+                           incoming().uniqueReportCount == existing().uniqueReportCount + 1 &&
+                           incoming().autoBanThreshold == existing().autoBanThreshold &&
+                           incoming().status == (incoming().uniqueReportCount >= incoming().autoBanThreshold ? 'banned' : 'active') &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'uniqueReportCount', 'reporterUids', 'reasons', 'status',
+                             'autoBannedAt', 'lastReportedAt', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isAdmin();
+
+      match /reporters/{reporterUid} {
+        allow get: if isValidId(targetUid) && isValidId(reporterUid) && (isOwner(reporterUid) || isAdmin());
+        allow list: if isAdmin();
+
+        allow create: if isValidId(targetUid) &&
+                         isValidId(reporterUid) &&
+                         isNotBanned() &&
+                         isOwner(reporterUid) &&
+                         reporterUid != targetUid &&
+                         incoming().reporterUid == request.auth.uid &&
+                         incoming().targetUid == targetUid &&
+                         isBoundedString(incoming().reason, 1, 200) &&
+                         (!('subject' in incoming()) || isBoundedString(incoming().subject, 0, 120)) &&
+                         (!('details' in incoming()) || isBoundedString(incoming().details, 0, 1000)) &&
+                         (!('reporterEmail' in incoming()) || isBoundedString(incoming().reporterEmail, 0, 120)) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         incoming().keys().hasAll(['reporterUid', 'targetUid', 'reason', 'createdAt']) &&
+                         incoming().keys().hasOnly(['reporterUid', 'reporterEmail', 'targetUid', 'reason', 'subject', 'details', 'createdAt']);
+
+        allow update, delete: if isAdmin();
+      }
     }
 
     // --- Global Default-Deny Safety Net (Bottom) ---

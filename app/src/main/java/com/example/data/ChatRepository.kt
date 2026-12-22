@@ -1,7 +1,9 @@
 package com.example.data
 
+import android.net.Uri
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
+import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -13,6 +15,9 @@ import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
@@ -97,7 +102,7 @@ class ChatRepository(
         return when {
             raw.contains("banned") -> e.message ?: "Cannot upload: account is banned or signed out."
             raw.contains("billing") || raw.contains("quota") || raw.contains("resource_exhausted") || raw.contains("resource-exhausted") ->
-                "Upload limit or billing quota reached. Use a clip under 220 KB or configure free Cloudinary in Secrets."
+                "Upload storage quota reached. Please try again with a shorter clip."
             raw.contains("project-not-found") || raw.contains("project_not_found") ->
                 "Storage project configuration not found. Check your Firebase or Cloudinary setup."
             raw.contains("unauthenticated") ->
@@ -182,6 +187,8 @@ class ChatRepository(
         isAdminAccount: Boolean,
         photoUrl: String? = null,
         compressedAvatar: CompressedImageResult? = null,
+        minAvatarMediaVersion: Long = 0L,
+        minProfileVersion: Long = 0L,
     ): Result<UserProfile> {
         var path = "users"
         return try {
@@ -201,11 +208,19 @@ class ChatRepository(
             var nextAvatarVersion: Long? = null
 
             if (compressedAvatar != null) {
-                val existingSnap = withTimeout(FIRESTORE_OP_TIMEOUT_MS) {
-                    db.collection("users").document(uid).get().await()
+                val existingSnap = try {
+                    withTimeout(SERVER_PROBE_TIMEOUT_MS) {
+                        db.collection("users").document(uid).get(Source.SERVER).await()
+                    }
+                } catch (e: CancellationException) {
+                    if (e is TimeoutCancellationException) {
+                        runCatching { db.collection("users").document(uid).get(Source.DEFAULT).await() }.getOrNull()
+                    } else throw e
+                } catch (_: Exception) {
+                    runCatching { db.collection("users").document(uid).get(Source.DEFAULT).await() }.getOrNull()
                 }
-                val curVer = existingSnap.getLong("avatarMediaVersion") ?: 0L
-                val newVer = curVer + 1L
+                val serverAvatarVer = existingSnap?.getLong("avatarMediaVersion") ?: 0L
+                val newVer = maxOf(serverAvatarVer, minAvatarMediaVersion) + 1L
                 val cloudUrl = ImageCompressor.uploadToCloudinaryIfConfigured(compressedAvatar).getOrNull()
                 if (!cloudUrl.isNullOrBlank()) {
                     finalAvatarUrl = cloudUrl
@@ -232,133 +247,204 @@ class ChatRepository(
             }
 
             path = "users/$uid"
-            val savedProfile = withTimeout(FIRESTORE_OP_TIMEOUT_MS) {
-                db.runTransaction { tx ->
-                    val userRef = db.collection("users").document(uid)
-                    val userSnap = tx.get(userRef)
-                    val oldUsernameLower = userSnap.getString("usernameLower").orEmpty()
-                        .ifBlank { userSnap.getString("username").orEmpty().trim().removePrefix("@").lowercase() }
-                    val newUsernameRef = db.collection("usernames").document(cleanUsername)
-                    val newUsernameSnap = tx.get(newUsernameRef)
+            val nextRole = if (isAdminAccount) "ADMIN" else "USER"
+            val savedProfile = try {
+                withTimeout(FIRESTORE_OP_TIMEOUT_MS) {
+                    db.runTransaction { tx ->
+                        val userRef = db.collection("users").document(uid)
+                        val userSnap = tx.get(userRef)
+                        val oldUsernameLower = userSnap.getString("usernameLower").orEmpty()
+                            .ifBlank { userSnap.getString("username").orEmpty().trim().removePrefix("@").lowercase() }
+                        val newUsernameRef = db.collection("usernames").document(cleanUsername)
+                        val newUsernameSnap = tx.get(newUsernameRef)
 
-                    // Read old reservation before any writes so deleting missing/stale docs never fails rules
-                    val oldRef = if (oldUsernameLower.isNotBlank() && oldUsernameLower != cleanUsername) {
-                        db.collection("usernames").document(oldUsernameLower)
-                    } else null
-                    val oldSnap = oldRef?.let { tx.get(it) }
+                        // Read old reservation before any writes so deleting missing/stale docs never fails rules
+                        val oldRef = if (oldUsernameLower.isNotBlank() && oldUsernameLower != cleanUsername) {
+                            db.collection("usernames").document(oldUsernameLower)
+                        } else null
+                        val oldSnap = oldRef?.let { tx.get(it) }
 
-                    if (newUsernameSnap.exists() && newUsernameSnap.getString("uid") != uid) {
-                        throw IllegalStateException("Username already taken")
-                    }
-
-                    // Release old reservation safely if owned by this user
-                    if (oldRef != null && oldSnap != null && oldSnap.exists() && oldSnap.getString("uid") == uid) {
-                        tx.delete(oldRef)
-                    }
-
-                    // Claim new reservation atomically (or repair orphaned doc without owner uid)
-                    if (!newUsernameSnap.exists() || newUsernameSnap.getString("uid").isNullOrBlank()) {
-                        tx.set(
-                            newUsernameRef,
-                            mapOf(
-                                "uid" to uid,
-                                "createdAt" to FieldValue.serverTimestamp(),
-                            ),
-                        )
-                    }
-
-                    val nextRole = if (isAdminAccount) "ADMIN" else "USER"
-                    if (!userSnap.exists()) {
-                        val payload = mapOf(
-                            "uid" to uid,
-                            "displayName" to cleanName,
-                            "username" to cleanUsername,
-                            "usernameLower" to cleanUsername,
-                            "email" to cleanEmail,
-                            "bio" to cleanBio,
-                            "avatarUrl" to (finalAvatarUrl ?: ""),
-                            "avatarMediaPath" to (finalMediaPath ?: ""),
-                            "avatarMediaVersion" to (nextAvatarVersion ?: if (!finalAvatarUrl.isNullOrBlank()) 1L else 0L),
-                            "profileVersion" to 1L,
-                            "role" to nextRole,
-                            "isBanned" to false,
-                            "profileCompleted" to true,
-                            "online" to true,
-                            "showOnlineStatus" to true,
-                            "profileVisibility" to "everyone",
-                            "profileMaxAllowed" to 0L,
-                            "profileAllowedUids" to emptyList<String>(),
-                            "darkModeEnabled" to false,
-                            "notificationsEnabled" to true,
-                            "readReceiptsEnabled" to true,
-                            "lastSeen" to FieldValue.serverTimestamp(),
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        )
-                        tx.set(userRef, payload)
-                        UserProfile(
-                            id = uid,
-                            uid = uid,
-                            displayName = cleanName,
-                            username = cleanUsername,
-                            usernameLower = cleanUsername,
-                            email = cleanEmail,
-                            bio = cleanBio,
-                            avatarUrl = finalAvatarUrl ?: "",
-                            avatarMediaPath = finalMediaPath ?: "",
-                            avatarMediaVersion = nextAvatarVersion ?: if (!finalAvatarUrl.isNullOrBlank()) 1L else 0L,
-                            profileVersion = 1L,
-                            role = nextRole,
-                            isBanned = false,
-                            profileCompleted = true,
-                            online = true,
-                        )
-                    } else {
-                        val existingProf = runCatching {
-                            userSnap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        }.getOrNull() ?: UserProfile(id = uid, uid = uid)
-                        val curProfileVer = userSnap.getLong("profileVersion") ?: 0L
-                        val nextProfileVer = (curProfileVer + 1L).coerceAtLeast(1L)
-                        val updates = buildMap<String, Any> {
-                            if (userSnap.getString("uid").isNullOrBlank()) put("uid", uid)
-                            if (userSnap.getString("role").isNullOrBlank()) put("role", nextRole)
-                            if (userSnap.getBoolean("isBanned") == null) put("isBanned", false)
-                            if (userSnap.getTimestamp("createdAt") == null) put("createdAt", FieldValue.serverTimestamp())
-                            put("displayName", cleanName)
-                            put("username", cleanUsername)
-                            put("usernameLower", cleanUsername)
-                            put("email", cleanEmail)
-                            put("bio", cleanBio)
-                            put("profileVersion", nextProfileVer)
-                            put("profileCompleted", true)
-                            if (finalAvatarUrl != null) put("avatarUrl", finalAvatarUrl)
-                            if (finalMediaPath != null) put("avatarMediaPath", finalMediaPath)
-                            if (nextAvatarVersion != null) put("avatarMediaVersion", nextAvatarVersion)
-                            put("updatedAt", FieldValue.serverTimestamp())
+                        if (newUsernameSnap.exists() && newUsernameSnap.getString("uid") != uid) {
+                            throw IllegalStateException("Username already taken")
                         }
-                        tx.update(userRef, updates)
-                        existingProf.copy(
-                            id = uid,
-                            uid = uid,
-                            displayName = cleanName,
-                            username = cleanUsername,
-                            usernameLower = cleanUsername,
-                            email = cleanEmail,
-                            bio = cleanBio,
-                            avatarUrl = finalAvatarUrl ?: existingProf.avatarUrl,
-                            avatarMediaPath = finalMediaPath ?: existingProf.avatarMediaPath,
-                            avatarMediaVersion = nextAvatarVersion ?: existingProf.avatarMediaVersion,
-                            profileVersion = nextProfileVer,
-                            profileCompleted = true,
-                            updatedAt = Timestamp.now(),
-                        )
+
+                        // Release old reservation safely if owned by this user
+                        if (oldRef != null && oldSnap != null && oldSnap.exists() && oldSnap.getString("uid") == uid) {
+                            tx.delete(oldRef)
+                        }
+
+                        // Claim new reservation atomically (or repair orphaned doc without owner uid)
+                        if (!newUsernameSnap.exists() || newUsernameSnap.getString("uid").isNullOrBlank()) {
+                            tx.set(
+                                newUsernameRef,
+                                mapOf(
+                                    "uid" to uid,
+                                    "createdAt" to FieldValue.serverTimestamp(),
+                                ),
+                            )
+                        }
+
+                        if (!userSnap.exists()) {
+                            val initVer = maxOf(1L, minProfileVersion + 1L)
+                            val initAvatarVer = nextAvatarVersion ?: if (!finalAvatarUrl.isNullOrBlank()) 1L else minAvatarMediaVersion
+                            val payload = mapOf(
+                                "uid" to uid,
+                                "displayName" to cleanName,
+                                "username" to cleanUsername,
+                                "usernameLower" to cleanUsername,
+                                "email" to cleanEmail,
+                                "bio" to cleanBio,
+                                "avatarUrl" to (finalAvatarUrl ?: ""),
+                                "avatarMediaPath" to (finalMediaPath ?: ""),
+                                "avatarMediaVersion" to initAvatarVer,
+                                "profileVersion" to initVer,
+                                "role" to nextRole,
+                                "isBanned" to false,
+                                "profileCompleted" to true,
+                                "online" to true,
+                                "showOnlineStatus" to true,
+                                "profileVisibility" to "everyone",
+                                "profileMaxAllowed" to 0L,
+                                "profileAllowedUids" to emptyList<String>(),
+                                "darkModeEnabled" to false,
+                                "notificationsEnabled" to true,
+                                "readReceiptsEnabled" to true,
+                                "lastSeen" to FieldValue.serverTimestamp(),
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            )
+                            tx.set(userRef, payload)
+                            UserProfile(
+                                id = uid,
+                                uid = uid,
+                                displayName = cleanName,
+                                username = cleanUsername,
+                                usernameLower = cleanUsername,
+                                email = cleanEmail,
+                                bio = cleanBio,
+                                avatarUrl = finalAvatarUrl ?: "",
+                                avatarMediaPath = finalMediaPath ?: "",
+                                avatarMediaVersion = initAvatarVer,
+                                profileVersion = initVer,
+                                role = nextRole,
+                                isBanned = false,
+                                profileCompleted = true,
+                                online = true,
+                            )
+                        } else {
+                            val existingProf = runCatching {
+                                userSnap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            }.getOrNull() ?: UserProfile(id = uid, uid = uid)
+                            val curProfileVer = userSnap.getLong("profileVersion") ?: 0L
+                            val nextProfileVer = (maxOf(curProfileVer, minProfileVersion) + 1L).coerceAtLeast(1L)
+                            val updates = buildMap<String, Any> {
+                                if (userSnap.getString("uid").isNullOrBlank()) put("uid", uid)
+                                if (userSnap.getString("role").isNullOrBlank()) put("role", nextRole)
+                                if (userSnap.getBoolean("isBanned") == null) put("isBanned", false)
+                                if (userSnap.getTimestamp("createdAt") == null) put("createdAt", FieldValue.serverTimestamp())
+                                put("displayName", cleanName)
+                                put("username", cleanUsername)
+                                put("usernameLower", cleanUsername)
+                                put("email", cleanEmail)
+                                put("bio", cleanBio)
+                                put("profileVersion", nextProfileVer)
+                                put("profileCompleted", true)
+                                if (finalAvatarUrl != null) put("avatarUrl", finalAvatarUrl)
+                                if (finalMediaPath != null) put("avatarMediaPath", finalMediaPath)
+                                if (nextAvatarVersion != null) put("avatarMediaVersion", nextAvatarVersion)
+                                put("updatedAt", FieldValue.serverTimestamp())
+                            }
+                            tx.update(userRef, updates)
+                            existingProf.copy(
+                                id = uid,
+                                uid = uid,
+                                displayName = cleanName,
+                                username = cleanUsername,
+                                usernameLower = cleanUsername,
+                                email = cleanEmail,
+                                bio = cleanBio,
+                                avatarUrl = finalAvatarUrl ?: existingProf.avatarUrl,
+                                avatarMediaPath = finalMediaPath ?: existingProf.avatarMediaPath,
+                                avatarMediaVersion = nextAvatarVersion ?: existingProf.avatarMediaVersion,
+                                profileVersion = nextProfileVer,
+                                profileCompleted = true,
+                                updatedAt = Timestamp.now(),
+                            )
+                        }
+                    }.await()
+                }
+            } catch (timeout: TimeoutCancellationException) {
+                // Offline/slow network fallback: queue direct profile update in Firestore's persistent write cache
+                val userRef = db.collection("users").document(uid)
+                val cachedSnap = runCatching { userRef.get(Source.CACHE).await() }.getOrNull()
+                val nextProfileVer = (maxOf(cachedSnap?.getLong("profileVersion") ?: 0L, minProfileVersion) + 1L).coerceAtLeast(1L)
+                val updates = buildMap<String, Any> {
+                    put("displayName", cleanName)
+                    put("username", cleanUsername)
+                    put("usernameLower", cleanUsername)
+                    put("email", cleanEmail)
+                    put("bio", cleanBio)
+                    put("profileVersion", nextProfileVer)
+                    put("profileCompleted", true)
+                    if (finalAvatarUrl != null) put("avatarUrl", finalAvatarUrl)
+                    if (finalMediaPath != null) put("avatarMediaPath", finalMediaPath)
+                    if (nextAvatarVersion != null) put("avatarMediaVersion", nextAvatarVersion)
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+                if (cachedSnap != null && cachedSnap.exists()) {
+                    userRef.update(updates)
+                } else {
+                    val fullPayload = updates + mapOf(
+                        "uid" to uid,
+                        "role" to nextRole,
+                        "isBanned" to false,
+                        "online" to true,
+                        "showOnlineStatus" to true,
+                        "profileVisibility" to "everyone",
+                        "profileMaxAllowed" to 0L,
+                        "profileAllowedUids" to emptyList<String>(),
+                        "darkModeEnabled" to false,
+                        "notificationsEnabled" to true,
+                        "readReceiptsEnabled" to true,
+                        "lastSeen" to FieldValue.serverTimestamp(),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    )
+                    userRef.set(fullPayload)
+                }
+                val base = cachedSnap?.let {
+                    runCatching { it.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }.getOrNull()
+                } ?: UserProfile(id = uid, uid = uid, role = nextRole)
+                base.copy(
+                    id = uid,
+                    uid = uid,
+                    displayName = cleanName,
+                    username = cleanUsername,
+                    usernameLower = cleanUsername,
+                    email = cleanEmail,
+                    bio = cleanBio,
+                    avatarUrl = finalAvatarUrl ?: base.avatarUrl,
+                    avatarMediaPath = finalMediaPath ?: base.avatarMediaPath,
+                    avatarMediaVersion = nextAvatarVersion ?: base.avatarMediaVersion,
+                    profileVersion = nextProfileVer,
+                    profileCompleted = true,
+                    updatedAt = Timestamp.now(),
+                )
+            }
+
+            // Keep Firebase Auth profile in sync so reopening/re-authenticating never shows stale Google name/photo
+            runCatching {
+                val authUser = auth.currentUser
+                if (authUser != null && authUser.uid == uid) {
+                    val reqBuilder = UserProfileChangeRequest.Builder()
+                        .setDisplayName(cleanName)
+                    if (!finalAvatarUrl.isNullOrBlank() && finalAvatarUrl.startsWith("https://")) {
+                        reqBuilder.setPhotoUri(Uri.parse(finalAvatarUrl))
                     }
-                }.await()
+                    authUser.updateProfile(reqBuilder.build()).await()
+                }
             }
 
             Result.success(savedProfile)
-        } catch (e: TimeoutCancellationException) {
-            Result.failure(IllegalStateException("Save timed out. Check your internet connection and tap Save again."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -656,6 +742,13 @@ class ChatRepository(
         }
     }
 
+    suspend fun isBlockedBy(currentUserId: String, targetUid: String): Boolean {
+        if (currentUserId.isBlank() || targetUid.isBlank() || currentUserId == targetUid) return false
+        val pathBA = "blocks/${targetUid}__${currentUserId}"
+        val (snapBA, _) = getDocServerFirst(pathBA)
+        return snapBA != null && snapBA.exists() && snapBA.getBoolean("blocked") == true
+    }
+
     suspend fun isBlockedBetween(uidA: String, uidB: String): Boolean {
         if (uidA.isBlank() || uidB.isBlank() || uidA == uidB) return false
         val pathAB = "blocks/${uidA}__${uidB}"
@@ -848,6 +941,10 @@ class ChatRepository(
                 runCatching { chatRef.get(Source.DEFAULT).await() }.getOrNull()
             }
 
+            if (isBlockedBy(uid, partnerUid)) {
+                return Result.failure(IllegalStateException("You have been blocked"))
+            }
+
             if (existingSnap != null && existingSnap.exists()) {
                 val existingThread = existingSnap.toObject(
                     ChatThread::class.java,
@@ -948,6 +1045,9 @@ class ChatRepository(
         return try {
             val uid = requireUserId()
             val partnerUid = participantIds.firstOrNull { it != uid }.orEmpty()
+            if (partnerUid.isNotBlank() && isBlockedBy(uid, partnerUid)) {
+                return Result.failure(IllegalStateException("You have been blocked"))
+            }
             if (partnerUid.isNotBlank() && isBlockedBetween(uid, partnerUid)) {
                 return Result.failure(IllegalStateException("Blocked: message, photo, or voice note cannot go through"))
             }
@@ -1161,6 +1261,9 @@ class ChatRepository(
         return try {
             val uid = requireUserId()
             val partnerUid = participantIds.firstOrNull { it != uid }.orEmpty()
+            if (partnerUid.isNotBlank() && isBlockedBy(uid, partnerUid)) {
+                return Result.failure(IllegalStateException("You have been blocked"))
+            }
             if (partnerUid.isNotBlank() && isBlockedBetween(uid, partnerUid)) {
                 return Result.failure(IllegalStateException("Blocked: message, photo, or voice note cannot go through"))
             }
@@ -1682,6 +1785,8 @@ class ChatRepository(
         rotationDeg: Int = 0,
         cropContain: Boolean = true,
         audience: String = "CONTACTS",
+        onProgress: (String) -> Unit = {},
+        onMediaPathReady: (String) -> Unit = {},
     ): Result<Unit> {
         var path = "stories"
         return try {
@@ -1689,31 +1794,62 @@ class ChatRepository(
             ensureNotBanned(uid)
             val storyRef = db.collection("stories").document()
             path = storyRef.path
-            val cloudResult = ImageCompressor.uploadVideoToCloudinaryIfConfigured(video)
-            val cloudUrl = cloudResult.getOrNull()
+
+            val cloudUrl = ImageCompressor.uploadVideoToCloudinaryIfConfigured(video).getOrNull()
             var imageUrl = ""
             var mediaDocPath = ""
             if (!cloudUrl.isNullOrBlank()) {
                 imageUrl = cloudUrl
             } else {
-                if (video.base64.isEmpty()) {
-                    val cloudErr = cloudResult.exceptionOrNull()?.message
-                    throw IllegalStateException(
-                        cloudErr ?: "Video exceeds 220 KB Spark limit. Configure Cloudinary cloudName and uploadPreset in Secrets."
-                    )
+                val chunks = video.chunks
+                if (chunks.isEmpty()) {
+                    throw IllegalStateException("Selected video file is empty.")
                 }
-                mediaDocPath = "stories/${storyRef.id}/media/video"
-                db.document(mediaDocPath).set(
-                    mapOf(
-                        "ownerId" to uid,
-                        "mimeType" to video.mimeType,
-                        "base64Data" to video.base64,
-                        "byteSize" to video.bytes.size.toLong(),
-                        "mediaVersion" to 1L,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    )
-                ).await()
+                if (chunks.size == 1) {
+                    onProgress("Uploading video…")
+                    val only = chunks.first()
+                    mediaDocPath = "stories/${storyRef.id}/media/video"
+                    db.document(mediaDocPath).set(
+                        mapOf(
+                            "ownerId" to uid,
+                            "mimeType" to video.mimeType,
+                            "base64Data" to only.base64,
+                            "byteSize" to only.rawByteSize.toLong(),
+                            "mediaVersion" to 1L,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    ).await()
+                } else {
+                    val basePath = "stories/${storyRef.id}/media/video"
+                    val total = chunks.size
+                    var completed = 0
+                    onProgress("Uploading video… 0/$total")
+                    val indexedChunks = chunks.withIndex().toList()
+                    for (batch in indexedChunks.chunked(4)) {
+                        coroutineScope {
+                            batch.map { (idx, chunk) ->
+                                async {
+                                    db.document("${basePath}_$idx").set(
+                                        mapOf(
+                                            "ownerId" to uid,
+                                            "mimeType" to video.mimeType,
+                                            "base64Data" to chunk.base64,
+                                            "byteSize" to chunk.rawByteSize.toLong(),
+                                            "mediaVersion" to 1L,
+                                            "updatedAt" to FieldValue.serverTimestamp(),
+                                        )
+                                    ).await()
+                                }
+                            }.awaitAll()
+                        }
+                        completed += batch.size
+                        onProgress("Uploading video… $completed/$total")
+                    }
+                    mediaDocPath = "${basePath}${CHUNKED_MEDIA_MARKER}$total"
+                }
+                onMediaPathReady(mediaDocPath)
             }
+
             val safeRotation = ((rotationDeg % 360) + 360) % 360
             val safeAudience = if (audience == "CLOSE_FRIENDS") "CLOSE_FRIENDS" else "CONTACTS"
             val expiresAt = Timestamp(Date(System.currentTimeMillis() + STORY_DURATION_MS))
@@ -1788,6 +1924,19 @@ class ChatRepository(
             .catch { error ->
                 val uid = auth.currentUser?.uid ?: throw error
                 logStreamError(uid, error, OperationType.LIST, "admin_inbox")
+                throw error
+            }
+
+    fun observeUserReportSummaries(): Flow<List<UserReportSummary>> =
+        db.collection("user_reports")
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(UserReportSummary::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.uniqueReportCount }
+            }
+            .catch { error ->
+                val uid = auth.currentUser?.uid ?: throw error
+                logStreamError(uid, error, OperationType.LIST, "user_reports")
                 throw error
             }
 
@@ -1900,6 +2049,19 @@ class ChatRepository(
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
+            if (!banned) {
+                runCatching {
+                    val reportRef = db.collection("user_reports").document(targetUid)
+                    if (reportRef.get().await().exists()) {
+                        reportRef.update(
+                            mapOf(
+                                "status" to "active",
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            )
+                        ).await()
+                    }
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1924,28 +2086,158 @@ class ChatRepository(
         }
     }
 
+    data class ReportSubmissionResult(
+        val duplicateReporter: Boolean = false,
+        val autoBanned: Boolean = false,
+        val uniqueReportCount: Int = 0,
+        val autoBanThreshold: Int = 0,
+    )
+
     suspend fun submitReport(
         category: String,
         subject: String,
         details: String,
         targetUid: String = "",
-    ): Result<Unit> {
+    ): Result<ReportSubmissionResult> {
         return try {
             val uid = requireUserId()
             val email = auth.currentUser?.email.orEmpty().take(120)
+            val cleanCategory = category.take(20)
+            val cleanSubject = subject.trim().take(120).ifBlank { "Account report" }
+            val cleanDetails = details.trim().take(1000).ifBlank { "Reported by user" }
+            val cleanTarget = targetUid.trim().take(128)
+
+            // Always record full moderation audit entry in admin_inbox
             db.collection("admin_inbox").document().set(
                 buildMap<String, Any> {
                     put("reporterUid", uid)
                     put("reporterEmail", email)
-                    put("category", category.take(20))
-                    put("subject", subject.trim().take(120))
-                    put("details", details.trim().take(1000))
-                    if (targetUid.isNotBlank()) put("targetUid", targetUid.take(128))
+                    put("category", cleanCategory)
+                    put("subject", cleanSubject)
+                    put("details", cleanDetails)
+                    if (cleanTarget.isNotBlank()) put("targetUid", cleanTarget)
                     put("resolved", false)
                     put("createdAt", FieldValue.serverTimestamp())
                 }
             ).await()
-            Result.success(Unit)
+
+            var outcome = ReportSubmissionResult()
+            if (cleanCategory.equals("REPORT", ignoreCase = true) && cleanTarget.isNotBlank() && cleanTarget != uid) {
+                val reportSummaryRef = db.collection("user_reports").document(cleanTarget)
+                val reporterDocRef = reportSummaryRef.collection("reporters").document(uid)
+                val targetUserRef = db.collection("users").document(cleanTarget)
+                val reasonSummary = "$cleanSubject: $cleanDetails".trim().take(200)
+
+                outcome = db.runTransaction { tx ->
+                    // All reads first (Firestore transaction requirement)
+                    val reporterSnap = tx.get(reporterDocRef)
+                    val summarySnap = tx.get(reportSummaryRef)
+                    val targetUserSnap = tx.get(targetUserRef)
+
+                    if (reporterSnap.exists()) {
+                        val existingCount = (summarySnap.getLong("uniqueReportCount") ?: 0L).toInt()
+                        val existingThreshold = (summarySnap.getLong("autoBanThreshold")
+                            ?: computeAutoBanThreshold(cleanTarget).toLong()).toInt()
+                            .coerceIn(MIN_AUTO_BAN_REPORTS, MAX_AUTO_BAN_REPORTS)
+                        return@runTransaction ReportSubmissionResult(
+                            duplicateReporter = true,
+                            autoBanned = summarySnap.getString("status") == "banned",
+                            uniqueReportCount = existingCount,
+                            autoBanThreshold = existingThreshold,
+                        )
+                    }
+
+                    val existingUids = (summarySnap.get("reporterUids") as? List<*>)
+                        ?.mapNotNull { it as? String }
+                        ?.filter { it.isNotBlank() }
+                        ?.distinct()
+                        .orEmpty()
+                    val existingReasons = (summarySnap.get("reasons") as? List<*>)
+                        ?.mapNotNull { it as? String }
+                        ?.filter { it.isNotBlank() }
+                        .orEmpty()
+                    val threshold = if (summarySnap.exists()) {
+                        (summarySnap.getLong("autoBanThreshold") ?: computeAutoBanThreshold(cleanTarget).toLong())
+                            .toInt()
+                            .coerceIn(MIN_AUTO_BAN_REPORTS, MAX_AUTO_BAN_REPORTS)
+                    } else {
+                        computeAutoBanThreshold(cleanTarget)
+                    }
+
+                    val updatedUids = (existingUids + uid).distinct().takeLast(50)
+                    val newUniqueCount = if (summarySnap.exists()) {
+                        maxOf(
+                            ((summarySnap.getLong("uniqueReportCount") ?: 0L).toInt()) + 1,
+                            updatedUids.size,
+                        )
+                    } else {
+                        1
+                    }
+                    val updatedReasons = (existingReasons + reasonSummary).takeLast(50)
+                    val shouldBan = shouldAutoBanAccount(newUniqueCount, threshold)
+                    val targetEmail = targetUserSnap.getString("email").orEmpty()
+                    val targetRole = targetUserSnap.getString("role").orEmpty()
+                    val targetIsAdmin = targetEmail.equals(ADMIN_EMAIL, ignoreCase = true) || targetRole == "ADMIN"
+                    val targetAlreadyBanned = targetUserSnap.getBoolean("isBanned") == true
+
+                    tx.set(
+                        reporterDocRef,
+                        mapOf(
+                            "reporterUid" to uid,
+                            "reporterEmail" to email,
+                            "targetUid" to cleanTarget,
+                            "reason" to reasonSummary,
+                            "subject" to cleanSubject,
+                            "details" to cleanDetails,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                        )
+                    )
+
+                    val summaryData = buildMap<String, Any> {
+                        put("targetUid", cleanTarget)
+                        put("uniqueReportCount", newUniqueCount.toLong())
+                        put("reporterUids", updatedUids)
+                        put("autoBanThreshold", threshold.toLong())
+                        put("reasons", updatedReasons)
+                        put("status", if (shouldBan) "banned" else "active")
+                        if (shouldBan && summarySnap.get("autoBannedAt") == null) {
+                            put("autoBannedAt", FieldValue.serverTimestamp())
+                        }
+                        put("lastReportedAt", FieldValue.serverTimestamp())
+                        put("updatedAt", FieldValue.serverTimestamp())
+                    }
+                    if (summarySnap.exists()) {
+                        tx.update(
+                            reportSummaryRef,
+                            summaryData.filterKeys { it != "targetUid" && it != "autoBanThreshold" }
+                        )
+                    } else {
+                        tx.set(reportSummaryRef, summaryData)
+                    }
+
+                    var triggeredAutoBan = false
+                    if (shouldBan && !targetIsAdmin && targetUserSnap.exists() && !targetAlreadyBanned) {
+                        tx.update(
+                            targetUserRef,
+                            mapOf(
+                                "isBanned" to true,
+                                "banReason" to AUTO_BAN_REASON,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            )
+                        )
+                        triggeredAutoBan = true
+                    }
+
+                    ReportSubmissionResult(
+                        duplicateReporter = false,
+                        autoBanned = triggeredAutoBan || (shouldBan && targetAlreadyBanned),
+                        uniqueReportCount = newUniqueCount,
+                        autoBanThreshold = threshold,
+                    )
+                }.await()
+            }
+
+            Result.success(outcome)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

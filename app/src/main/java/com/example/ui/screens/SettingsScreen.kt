@@ -85,6 +85,7 @@ import com.example.data.validateUsername
 import com.example.ui.NeonChatViewModel
 import com.example.ui.components.BlueTickBadge
 import com.example.ui.components.LiveUserAvatar
+import com.example.ui.components.NeonIcons
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.LightIceTint
 import com.example.ui.theme.LogoutSoftBg
@@ -318,7 +319,7 @@ fun SettingsScreen(
                     )
                     GroupDivider()
                     SettingRow(
-                        icon = Icons.Filled.Security,
+                        icon = NeonIcons.AdminShield,
                         title = "Security",
                         onClick = { showSecurityDialog = true },
                     )
@@ -353,7 +354,7 @@ fun SettingsScreen(
                 SettingGroupCard {
                     if (viewModel.isAdmin) {
                         SettingRow(
-                            icon = Icons.Filled.AdminPanelSettings,
+                            icon = NeonIcons.AdminShieldFilled,
                             title = "Admin Panel",
                             onClick = onOpenAdmin,
                             tag = "settings_admin_button",
@@ -413,9 +414,9 @@ fun SettingsScreen(
 
     // 1. Edit Profile Dialog
     if (showEditDialog && profile != null) {
-        var name by remember(profile.id) { mutableStateOf(profile.displayName) }
-        var username by remember(profile.id) { mutableStateOf(profile.username) }
-        var bio by remember(profile.id) { mutableStateOf(profile.bio) }
+        var name by remember(showEditDialog, profile.id, profile.profileVersion, profile.displayName) { mutableStateOf(profile.displayName) }
+        var username by remember(showEditDialog, profile.id, profile.profileVersion, profile.username) { mutableStateOf(profile.username) }
+        var bio by remember(showEditDialog, profile.id, profile.profileVersion, profile.bio) { mutableStateOf(profile.bio) }
         var usernameErr by remember { mutableStateOf<String?>(null) }
         var usernameWarn by remember { mutableStateOf<String?>(null) }
         var checking by remember { mutableStateOf(false) }

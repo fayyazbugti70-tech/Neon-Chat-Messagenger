@@ -46,13 +46,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
@@ -162,53 +166,92 @@ fun NeonBubbleLogo(
     size: Dp = 44.dp,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier.size(size)) {
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen),
+    ) {
         val w = this.size.width
         val h = this.size.height
-        val cx = w * 0.5f
-        val cy = h * 0.57f
-        val rx = w * 0.41f
-        val ry = h * 0.34f
+        val cx = w * 0.52f
+        val cy = h * 0.49f
+        val r = w * 0.415f
 
-        // Subtle white burst rays above the bubble
-        val rayColor = Color.White
-        val strokeW = (w * 0.055f).coerceAtLeast(1.8f)
-        drawLine(rayColor, Offset(w * 0.28f, h * 0.14f), Offset(w * 0.22f, h * 0.04f), strokeW, cap = StrokeCap.Round)
-        drawLine(rayColor, Offset(w * 0.41f, h * 0.11f), Offset(w * 0.39f, h * 0.01f), strokeW, cap = StrokeCap.Round)
-        drawLine(rayColor, Offset(w * 0.57f, h * 0.11f), Offset(w * 0.60f, h * 0.01f), strokeW, cap = StrokeCap.Round)
-        drawLine(rayColor, Offset(w * 0.71f, h * 0.15f), Offset(w * 0.78f, h * 0.06f), strokeW, cap = StrokeCap.Round)
-
-        // Bubble tail + oval body
+        // 1) Crisp solid white circular speech bubble with rounded bottom-left tail
         val tailPath = Path().apply {
-            moveTo(cx - rx * 0.62f, cy + ry * 0.52f)
-            lineTo(cx - rx * 0.90f, cy + ry * 1.05f)
-            lineTo(cx - rx * 0.18f, cy + ry * 0.85f)
+            moveTo(cx - r * 0.88f, cy + r * 0.36f)
+            lineTo(cx - r * 0.99f, cy + r * 0.94f)
+            quadraticTo(
+                cx - r * 1.00f, cy + r * 1.03f,
+                cx - r * 0.90f, cy + r * 0.99f,
+            )
+            lineTo(cx - r * 0.36f, cy + r * 0.83f)
             close()
         }
-        val grad = Brush.linearGradient(
-            colors = listOf(Color(0xFF7C2AE8), Color(0xFF3D5AFE)),
-            start = Offset(0f, cy - ry),
-            end = Offset(w, cy + ry),
-        )
-        drawPath(tailPath, color = Color.White, style = Stroke(width = w * 0.075f, cap = StrokeCap.Round))
-        drawOval(
-            brush = grad,
-            topLeft = Offset(cx - rx, cy - ry),
-            size = Size(rx * 2f, ry * 2f),
-        )
-        drawPath(tailPath, brush = grad)
-        drawOval(
+        drawCircle(
             color = Color.White,
-            topLeft = Offset(cx - rx, cy - ry),
-            size = Size(rx * 2f, ry * 2f),
-            style = Stroke(width = w * 0.055f),
+            radius = r,
+            center = Offset(cx, cy),
+        )
+        drawPath(path = tailPath, color = Color.White)
+        drawPath(
+            path = tailPath,
+            color = Color.White,
+            style = Stroke(
+                width = w * 0.04f,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            ),
         )
 
-        // Three crisp white dots inside the bubble
-        val dotRadius = w * 0.058f
-        drawCircle(Color.White, radius = dotRadius, center = Offset(cx - w * 0.18f, cy))
-        drawCircle(Color.White, radius = dotRadius, center = Offset(cx, cy))
-        drawCircle(Color.White, radius = dotRadius, center = Offset(cx + w * 0.18f, cy))
+        // 2) Tilted paper airplane cutout inside the bubble (shows header background cleanly)
+        val planePath = Path().apply {
+            // Nose tip (top-right)
+            moveTo(cx + r * 0.55f, cy - r * 0.47f)
+            // Left wing tip
+            lineTo(cx - r * 0.67f, cy - r * 0.02f)
+            // Inner wing crease
+            lineTo(cx - r * 0.34f, cy + r * 0.14f)
+            // Fuselage keel bottom
+            lineTo(cx - r * 0.21f, cy + r * 0.54f)
+            // Rear inner fold notch
+            lineTo(cx - r * 0.02f, cy + r * 0.32f)
+            // Lower-right wing tip
+            lineTo(cx + r * 0.30f, cy + r * 0.55f)
+            close()
+        }
+        drawPath(
+            path = planePath,
+            color = Color.Transparent,
+            blendMode = BlendMode.Clear,
+        )
+        drawPath(
+            path = planePath,
+            color = Color.Transparent,
+            style = Stroke(
+                width = w * 0.042f,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            ),
+            blendMode = BlendMode.Clear,
+        )
+
+        // 3) Crisp white inner wing fold crease line matching the paper plane silhouette
+        val creasePath = Path().apply {
+            moveTo(cx - r * 0.35f, cy + r * 0.15f)
+            lineTo(cx + r * 0.30f, cy - r * 0.29f)
+            lineTo(cx - r * 0.12f, cy + r * 0.26f)
+            lineTo(cx - r * 0.21f, cy + r * 0.53f)
+        }
+        drawPath(
+            path = creasePath,
+            color = Color.White,
+            style = Stroke(
+                width = (w * 0.032f).coerceAtLeast(1.4f),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            ),
+        )
     }
 }
 
@@ -627,18 +670,28 @@ fun BlueTickBadge(
     size: Dp = 16.dp,
     modifier: Modifier = Modifier,
 ) {
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(Color(0xFF1D9BF0)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = Icons.Filled.Check,
-            contentDescription = "Verified account",
-            tint = Color.White,
-            modifier = Modifier.size(size * 0.68f),
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        drawCircle(
+            color = Color(0xFF1D9BF0),
+            radius = w * 0.5f,
+            center = Offset(w * 0.5f, h * 0.5f),
+        )
+        val checkPath = Path().apply {
+            // Perfectly straight, optically centered 45° symmetrical checkmark
+            moveTo(w * 0.27f, h * 0.50f)
+            lineTo(w * 0.43f, h * 0.66f)
+            lineTo(w * 0.74f, h * 0.35f)
+        }
+        drawPath(
+            path = checkPath,
+            color = Color.White,
+            style = Stroke(
+                width = (w * 0.145f).coerceAtLeast(1.4f),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            ),
         )
     }
 }

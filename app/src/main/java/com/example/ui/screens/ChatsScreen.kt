@@ -119,14 +119,20 @@ import com.example.R
 import com.example.data.ChatThread
 import com.example.data.UiState
 import com.example.data.UserProfile
+import com.example.data.isUserBlockedBy
 import com.example.ui.NeonChatViewModel
 import com.example.ui.components.BlueTickBadge
 import com.example.ui.components.LiveUserAvatar
 import com.example.ui.components.NeonBubbleLogo
 import com.example.ui.components.NeonChatHeaderWordmark
+import com.example.ui.components.NeonIcons
 import com.example.ui.components.OfflineStatusStrip
 import com.example.ui.components.VersionedBannerCard
+import com.example.ui.components.VersionedRemoteImage
+import com.example.ui.theme.AvatarPalette
+import com.example.ui.theme.DangerRed
 import com.example.ui.theme.OnlineGreen
+import com.example.ui.theme.PlusJakartaSans
 import com.google.firebase.Timestamp
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -161,6 +167,7 @@ fun ChatsScreen(
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
     val prefs by viewModel.chatPrefsState.collectAsStateWithLifecycle()
     val iBlockedUids by viewModel.iBlockedUids.collectAsStateWithLifecycle()
+    val blockedByMap by viewModel.blockedByMap.collectAsStateWithLifecycle()
     val mutualBlockedUids by viewModel.mutualBlockedUids.collectAsStateWithLifecycle()
     val myReadReceipts = (myProfileState as? UiState.Success)?.data?.readReceiptsEnabled != false
 
@@ -209,13 +216,13 @@ fun ChatsScreen(
         allThreads.filter { it.id in selectedChatIds }.map { it.partnerUid(viewModel.currentUserId) }
     }
 
-    val matchingUsers = remember(liveProfiles, searchQuery, viewModel.currentUserId, mutualBlockedUids) {
+    val matchingUsers = remember(liveProfiles, searchQuery, viewModel.currentUserId, iBlockedUids) {
         val q = searchQuery.trim().removePrefix("@").lowercase()
         liveProfiles.values
             .filter {
                 it.resolvedUid != viewModel.currentUserId &&
                     !it.isBanned &&
-                    it.resolvedUid !in mutualBlockedUids
+                    it.resolvedUid !in iBlockedUids
             }
             .filter {
                 q.isEmpty() ||
@@ -226,12 +233,12 @@ fun ChatsScreen(
             .sortedBy { it.displayName.lowercase() }
     }
 
-    val directoryUsers = remember(liveProfiles, viewModel.currentUserId, mutualBlockedUids) {
+    val directoryUsers = remember(liveProfiles, viewModel.currentUserId, iBlockedUids) {
         liveProfiles.values
             .filter {
                 !it.isBanned &&
                     it.resolvedUid != viewModel.currentUserId &&
-                    it.resolvedUid !in mutualBlockedUids &&
+                    it.resolvedUid !in iBlockedUids &&
                     (it.username.isNotBlank() || it.displayName.isNotBlank())
             }
             .sortedWith(compareByDescending<UserProfile> { it.online }.thenBy { it.displayName.lowercase() })
@@ -423,7 +430,7 @@ fun ChatsScreen(
                                     modifier = Modifier.testTag("chats_admin_shortcut"),
                                 ) {
                                     Icon(
-                                        Icons.Filled.AdminPanelSettings,
+                                        NeonIcons.AdminShieldFilled,
                                         contentDescription = "Admin Panel",
                                         tint = Color.White,
                                         modifier = Modifier.size(23.dp),
@@ -510,7 +517,7 @@ fun ChatsScreen(
                                     if (viewModel.isAdmin) {
                                         DropdownMenuItem(
                                             text = { Text("Admin Panel") },
-                                            leadingIcon = { Icon(Icons.Filled.AdminPanelSettings, contentDescription = null) },
+                                            leadingIcon = { Icon(NeonIcons.AdminShieldFilled, contentDescription = null) },
                                             colors = whiteItemColors,
                                             onClick = { showMenu = false; onOpenAdmin() },
                                         )
@@ -710,7 +717,7 @@ fun ChatsScreen(
                                                     profile = user,
                                                     fallbackName = label,
                                                     size = 50.dp,
-                                                    showOnlineDot = true,
+                                                    showOnlineDot = !isUserBlockedBy(viewModel.currentUserId, user.resolvedUid, blockedByMap),
                                                     viewerUid = viewModel.currentUserId,
                                                     isAdminViewer = viewModel.isAdmin,
                                                 )
@@ -757,6 +764,7 @@ fun ChatsScreen(
                                     user = user,
                                     viewerUid = viewModel.currentUserId,
                                     isAdminViewer = viewModel.isAdmin,
+                                    showOnlineDot = !isUserBlockedBy(viewModel.currentUserId, user.resolvedUid, blockedByMap),
                                 ) {
                                     viewModel.startChatWith(user.resolvedUid) { chatId ->
                                         selectedFilter = ChatFilter.ALL
@@ -829,7 +837,9 @@ fun ChatsScreen(
                                     items(filteredChats, key = { it.id }) { thread ->
                                         val partnerUid = thread.partnerUid(viewModel.currentUserId)
                                         val partner = liveProfiles[partnerUid]
-                                        val isBlocked = partnerUid in mutualBlockedUids
+                                        val isBlockedByPartner = isUserBlockedBy(viewModel.currentUserId, partnerUid, blockedByMap)
+                                        val iBlockedPartner = partnerUid in iBlockedUids
+                                        val isBlocked = isBlockedByPartner || iBlockedPartner
                                         ChatThreadRow(
                                             db = viewModel.repository.db,
                                             thread = thread,
@@ -838,6 +848,8 @@ fun ChatsScreen(
                                             myReadReceiptsEnabled = myReadReceipts,
                                             isDark = isDark,
                                             isBlocked = isBlocked,
+                                            isBlockedByPartner = isBlockedByPartner,
+                                            iBlockedPartner = iBlockedPartner,
                                             isSelected = thread.id in selectedChatIds,
                                             isPinned = thread.id in prefs.pinnedChatIds,
                                             isMuted = thread.id in prefs.mutedChatIds,
@@ -848,6 +860,8 @@ fun ChatsScreen(
                                             onClick = {
                                                 if (inSelectionMode) {
                                                     selectedChatIds = if (thread.id in selectedChatIds) selectedChatIds - thread.id else selectedChatIds + thread.id
+                                                } else if (isBlockedByPartner) {
+                                                    viewModel.showToast("You have been blocked")
                                                 } else {
                                                     onOpenChat(thread.id)
                                                 }
@@ -1216,10 +1230,21 @@ fun ChatsScreen(
 
     contactPreviewProfile?.let { initialProfile ->
         val p = liveProfiles[initialProfile.resolvedUid] ?: initialProfile
-        val isContactBlocked = p.resolvedUid in mutualBlockedUids
-        val canSeeDetails = !isContactBlocked && p.isProfileVisibleTo(viewModel.currentUserId, viewModel.isAdmin)
+        val isBlockedByTarget = isUserBlockedBy(viewModel.currentUserId, p.resolvedUid, blockedByMap)
+        val iBlockedTarget = p.resolvedUid in iBlockedUids
+        val isContactBlocked = isBlockedByTarget || iBlockedTarget
+        // Keep target profile visible when they blocked us; hide details only if we blocked them or privacy hides it
+        val canSeeDetails = !iBlockedTarget && p.isProfileVisibleTo(viewModel.currentUserId, viewModel.isAdmin)
         val isOnlineNow = !isContactBlocked && p.isOnlineVisibleTo(viewModel.currentUserId, viewModel.isAdmin)
         var showInfoExpanded by remember(p.resolvedUid) { mutableStateOf(false) }
+
+        val displayTitle = p.displayName.ifBlank { p.username.ifBlank { "NeonChat User" } }
+        val fallbackInitials = displayTitle.removePrefix("@").trim()
+            .split(Regex("\\s+")).filter { it.isNotEmpty() }.take(2)
+            .joinToString("") { it.first().uppercaseChar().toString() }.ifEmpty { "?" }
+        val avatarColorIdx = p.resolvedUid.ifBlank { displayTitle }.hashCode().and(0x7fffffff) % AvatarPalette.size
+        val avatarPair = AvatarPalette[avatarColorIdx]
+        val skyBlueHeader = Color(0xFF0EA5E9)
 
         Dialog(
             onDismissRequest = { contactPreviewProfile = null },
@@ -1228,22 +1253,22 @@ fun ChatsScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.65f))
+                    .background(Color.Black.copy(alpha = 0.52f))
                     .clickable(
                         interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                         indication = null,
                         onClick = { contactPreviewProfile = null },
                     )
-                    .padding(horizontal = 18.dp, vertical = 24.dp),
+                    .padding(horizontal = 24.dp, vertical = 24.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = Color.White,
-                    shadowElevation = 20.dp,
+                    shadowElevation = 16.dp,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 360.dp)
+                        .fillMaxWidth(0.72f)
+                        .widthIn(max = 260.dp)
                         .clickable(
                             interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                             indication = null,
@@ -1252,35 +1277,37 @@ fun ChatsScreen(
                         .testTag("profile_list_popup"),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        // Header (#167C52)
+                        // Slim Sky Blue Header (#0EA5E9)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(Color(0xFF167C52))
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.Top,
+                                .background(skyBlueHeader)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        text = p.displayName.ifBlank { p.username.ifBlank { "NeonChat User" } },
+                                        text = displayTitle,
                                         color = Color.White,
-                                        fontSize = 18.sp,
+                                        fontSize = 15.sp,
+                                        lineHeight = 18.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    if (!isContactBlocked && p.verified) {
-                                        Spacer(Modifier.width(6.dp))
-                                        BlueTickBadge(size = 16.dp)
+                                    if (!iBlockedTarget && p.verified) {
+                                        Spacer(Modifier.width(4.dp))
+                                        BlueTickBadge(size = 14.dp)
                                     }
                                 }
                                 if (p.username.isNotBlank()) {
                                     Text(
                                         text = "@${p.username}",
                                         color = Color.White.copy(alpha = 0.9f),
-                                        fontSize = 13.sp,
+                                        fontSize = 11.sp,
+                                        lineHeight = 13.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -1288,62 +1315,59 @@ fun ChatsScreen(
                             }
                             Surface(
                                 shape = CircleShape,
-                                color = Color.Black.copy(alpha = 0.25f),
+                                color = Color.Black.copy(alpha = 0.2f),
                             ) {
                                 Text(
                                     text = if (isOnlineNow) "Online" else "Offline",
-                                    color = Color(0xFFE6F4EE),
-                                    fontSize = 12.sp,
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    lineHeight = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                 )
                             }
                         }
 
-                        // Pure Black Square Avatar Stage (#000000) with 78% circular white-ringed avatar
-                        BoxWithConstraints(
+                        // Full edge-to-edge square profile photo (no circle crop, no padding)
+                        val squareFallback: @Composable () -> Unit = {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(avatarPair.first),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = fallbackInitials,
+                                    color = avatarPair.second,
+                                    fontFamily = PlusJakartaSans,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 64.sp,
+                                )
+                            }
+                        }
+
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(1f)
-                                .background(Color.Black)
-                                .padding(24.dp),
+                                .background(Color(0xFFE2E8F0)),
                             contentAlignment = Alignment.Center,
                         ) {
-                            val ringSize = maxWidth.coerceAtMost(maxHeight) * 0.78f
-                            Box(
-                                modifier = Modifier
-                                    .size(ringSize + 18.dp)
-                                    .background(
-                                        brush = Brush.radialGradient(
-                                            colors = listOf(
-                                                Color.White.copy(alpha = 0.16f),
-                                                Color.Transparent,
-                                            )
-                                        ),
-                                        shape = CircleShape,
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(ringSize)
-                                        .border(3.dp, Color.White.copy(alpha = 0.92f), CircleShape)
-                                        .padding(3.dp)
-                                        .clip(CircleShape),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    LiveUserAvatar(
-                                        db = viewModel.repository.db,
-                                        profile = p,
-                                        fallbackName = p.displayName.ifBlank { p.username },
-                                        size = ringSize - 6.dp,
-                                        showOnlineDot = false,
-                                        viewerUid = viewModel.currentUserId,
-                                        isAdminViewer = viewModel.isAdmin,
-                                        isMutualBlocked = isContactBlocked,
-                                    )
-                                }
+                            if (canSeeDetails) {
+                                VersionedRemoteImage(
+                                    db = viewModel.repository.db,
+                                    imageUrl = p.avatarUrl,
+                                    mediaDocPath = p.avatarMediaPath,
+                                    mediaVersion = p.avatarMediaVersion,
+                                    updatedAtMillis = if (p.avatarMediaVersion > 0L) 0L else p.avatarUpdatedMillis,
+                                    contentDescription = "$displayTitle profile photo",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                    fallback = squareFallback,
+                                )
+                            } else {
+                                squareFallback()
                             }
                         }
 
@@ -1353,11 +1377,12 @@ fun ChatsScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(Color(0xFFF8FAFC))
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 val detailText = when {
-                                    isContactBlocked -> "Profile hidden because this chat is blocked."
+                                    isBlockedByTarget -> "You have been blocked"
+                                    iBlockedTarget -> "You blocked this contact."
                                     !canSeeDetails -> "Profile photo and bio are hidden by this user's privacy settings."
                                     p.bio.isNotBlank() -> p.bio
                                     else -> "No bio added yet."
@@ -1370,12 +1395,12 @@ fun ChatsScreen(
                             }
                         }
 
-                        // Bottom 3-Button Action Bar (#FFFFFF)
+                        // Compact bottom 3-button action bar (#FFFFFF)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(Color.White)
-                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1383,7 +1408,9 @@ fun ChatsScreen(
                                 onClick = {
                                     val uid = p.resolvedUid
                                     contactPreviewProfile = null
-                                    if (uid.isNotBlank()) {
+                                    if (isBlockedByTarget) {
+                                        viewModel.showToast("You have been blocked")
+                                    } else if (uid.isNotBlank()) {
                                         viewModel.startChatWith(uid, onOpenChat)
                                     }
                                 },
@@ -1395,8 +1422,8 @@ fun ChatsScreen(
                                 Icon(
                                     imageVector = Icons.Filled.Chat,
                                     contentDescription = "Open Chat",
-                                    tint = Color(0xFF167C52),
-                                    modifier = Modifier.size(26.dp),
+                                    tint = skyBlueHeader,
+                                    modifier = Modifier.size(22.dp),
                                 )
                             }
                             IconButton(
@@ -1409,8 +1436,8 @@ fun ChatsScreen(
                                 Icon(
                                     imageVector = Icons.Filled.Info,
                                     contentDescription = "Profile Info",
-                                    tint = Color(0xFF167C52),
-                                    modifier = Modifier.size(28.dp),
+                                    tint = skyBlueHeader,
+                                    modifier = Modifier.size(22.dp),
                                 )
                             }
                             IconButton(
@@ -1418,7 +1445,7 @@ fun ChatsScreen(
                                     val uid = p.resolvedUid
                                     contactPreviewProfile = null
                                     if (uid.isNotBlank()) {
-                                        viewModel.setBlockState(uid, !isContactBlocked)
+                                        viewModel.setBlockState(uid, !iBlockedTarget)
                                     }
                                 },
                                 modifier = Modifier
@@ -1428,9 +1455,9 @@ fun ChatsScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Block,
-                                    contentDescription = if (isContactBlocked) "Unblock User" else "Block User",
+                                    contentDescription = if (iBlockedTarget) "Unblock User" else "Block User",
                                     tint = Color(0xFFC62828),
-                                    modifier = Modifier.size(26.dp),
+                                    modifier = Modifier.size(22.dp),
                                 )
                             }
                         }
@@ -1452,6 +1479,8 @@ private fun ChatThreadRow(
     myReadReceiptsEnabled: Boolean,
     isDark: Boolean,
     isBlocked: Boolean,
+    isBlockedByPartner: Boolean = false,
+    iBlockedPartner: Boolean = false,
     isSelected: Boolean,
     isPinned: Boolean,
     isMuted: Boolean,
@@ -1498,7 +1527,7 @@ private fun ChatThreadRow(
                 size = 54.dp,
                 showOnlineDot = !isSelected && !isBlocked,
                 viewerUid = myUid,
-                isMutualBlocked = isBlocked,
+                isMutualBlocked = iBlockedPartner,
             )
             if (isSelected) {
                 Box(
@@ -1544,7 +1573,7 @@ private fun ChatThreadRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (!isBlocked && partner?.verified == true) {
+                    if (!iBlockedPartner && partner?.verified == true) {
                         Spacer(Modifier.width(5.dp))
                         BlueTickBadge(size = 15.dp)
                     }
@@ -1559,6 +1588,16 @@ private fun ChatThreadRow(
             Spacer(Modifier.height(4.dp))
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 when {
+                    isBlockedByPartner -> {
+                        Text(
+                            text = "You have been blocked",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
+                            color = DangerRed,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                     !draftText.isNullOrBlank() -> {
                         Text(
                             "Draft: ",
@@ -1715,6 +1754,7 @@ private fun UserDirectoryRow(
     user: UserProfile,
     viewerUid: String,
     isAdminViewer: Boolean,
+    showOnlineDot: Boolean = true,
     onClick: () -> Unit,
 ) {
     Row(
@@ -1730,7 +1770,7 @@ private fun UserDirectoryRow(
             profile = user,
             fallbackName = user.displayName,
             size = 44.dp,
-            showOnlineDot = true,
+            showOnlineDot = showOnlineDot,
             viewerUid = viewerUid,
             isAdminViewer = isAdminViewer,
         )

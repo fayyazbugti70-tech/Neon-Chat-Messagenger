@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -99,6 +100,7 @@ import com.example.data.UiState
 import com.example.data.UserProfileCache
 import com.example.data.isSoleAdmin
 import com.example.ui.NeonChatViewModel
+import com.example.ui.components.NeonIcons
 import com.example.ui.screens.AdminPanelScreen
 import com.example.ui.screens.AnnouncementsScreen
 import com.example.ui.screens.ChatRoomScreen
@@ -144,8 +146,12 @@ class MainActivity : ComponentActivity() {
     private val pendingDeepLink = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        window.setBackgroundDrawableResource(R.color.splash_navy_bg)
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         pendingDeepLink.value = intent?.getStringExtra("deep_link_route")
 
         val dbId = getString(R.string.firestore_database_id)
@@ -399,6 +405,9 @@ private fun NeonChatRoot(
                 it.banReason.trim().ifBlank { "Account is banned until unbanned by admin." }
             }
             if (activeBanMessage != null && !vm.isAdmin) {
+                LaunchedEffect(activeBanMessage) {
+                    repository.setPresenceFireAndForget(false)
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -538,9 +547,9 @@ private fun NeonChatMainShell(
     val tabs = remember(viewModel.isAdmin) {
         buildList {
             add(BottomTab(Routes.CHATS, "Chats", Icons.Filled.ChatBubble))
-            add(BottomTab(Routes.STORIES, "Story", Icons.Filled.PlayArrow))
+            add(BottomTab(Routes.STORIES, "Story", NeonIcons.StoryFilled))
             if (viewModel.isAdmin) {
-                add(BottomTab(Routes.ADMIN, "Admin", Icons.Filled.VerifiedUser))
+                add(BottomTab(Routes.ADMIN, "Admin", NeonIcons.AdminShieldFilled))
                 add(BottomTab(Routes.UPDATES, "Notices", Icons.Filled.Campaign))
             } else {
                 add(BottomTab(Routes.UPDATES, "Notices", Icons.Filled.Campaign))
@@ -552,9 +561,21 @@ private fun NeonChatMainShell(
     var triggerNewChat by remember { mutableStateOf(false) }
     val showBottomBar = currentRoute in tabs.map { it.route }
 
+    val openChatGuarded: (String) -> Unit = { chatId ->
+        val access = viewModel.canOpenChatById(chatId)
+        if (!access.allowed) {
+            viewModel.showToast(access.message)
+        } else {
+            navController.navigate("chat/$chatId") { launchSingleTop = true }
+        }
+    }
+
     LaunchedEffect(deepLinkRoute) {
         val route = deepLinkRoute ?: return@LaunchedEffect
-        if (route.startsWith("chat/") || route in tabs.map { it.route }) {
+        if (route.startsWith("chat/")) {
+            val targetChatId = route.removePrefix("chat/").trim()
+            if (targetChatId.isNotBlank()) openChatGuarded(targetChatId)
+        } else if (route in tabs.map { it.route }) {
             navController.navigate(route) { launchSingleTop = true }
         }
         onDeepLinkConsumed()
@@ -598,7 +619,7 @@ private fun NeonChatMainShell(
                     composable(Routes.CHATS) {
                         ChatsScreen(
                             viewModel = viewModel,
-                            onOpenChat = { chatId -> navController.navigate("chat/$chatId") },
+                            onOpenChat = openChatGuarded,
                             onOpenStories = { navigateToTab(Routes.STORIES) },
                             onOpenUpdates = { navigateToTab(Routes.UPDATES) },
                             onOpenSettings = { navigateToTab(Routes.SETTINGS) },
@@ -630,17 +651,13 @@ private fun NeonChatMainShell(
                         PrivacySettingsScreen(
                             viewModel = viewModel,
                             onBack = { navController.popBackStack() },
-                            onOpenChat = { chatId ->
-                                navController.navigate("chat/$chatId") {
-                                    launchSingleTop = true
-                                }
-                            },
+                            onOpenChat = openChatGuarded,
                         )
                     }
                     composable(Routes.ADMIN) {
                         AdminPanelScreen(
                             viewModel = viewModel,
-                            onOpenChat = { chatId -> navController.navigate("chat/$chatId") },
+                            onOpenChat = openChatGuarded,
                             onClose = { navigateToTab(Routes.CHATS) },
                         )
                     }
@@ -703,7 +720,7 @@ private fun NeonChatMainShell(
                         GlassVerticalDivider(color = dividerColor)
                         GlassNavItem(
                             label = "Story",
-                            icon = if (currentRoute == Routes.STORIES) Icons.Filled.PlayArrow else Icons.Outlined.PlayArrow,
+                            icon = if (currentRoute == Routes.STORIES) NeonIcons.StoryFilled else NeonIcons.Story,
                             iconTint = Color(0xFF0066FF),
                             selected = currentRoute == Routes.STORIES,
                             onClick = { navigateToTab(Routes.STORIES) },
@@ -714,7 +731,7 @@ private fun NeonChatMainShell(
                         if (viewModel.isAdmin) {
                             GlassNavItem(
                                 label = "Admin",
-                                icon = if (currentRoute == Routes.ADMIN) Icons.Filled.VerifiedUser else Icons.Outlined.VerifiedUser,
+                                icon = if (currentRoute == Routes.ADMIN) NeonIcons.AdminShieldFilled else NeonIcons.AdminShield,
                                 iconTint = Color(0xFF0066FF),
                                 selected = currentRoute == Routes.ADMIN,
                                 badgeCount = unresolvedAdminCount,

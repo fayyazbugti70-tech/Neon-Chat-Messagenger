@@ -226,6 +226,21 @@ data class AdminReport(
 
 @Keep
 @IgnoreExtraProperties
+data class UserReportSummary(
+    @DocumentId val id: String = "",
+    val targetUid: String = "",
+    val uniqueReportCount: Long = 0L,
+    val reporterUids: List<String> = emptyList(),
+    val autoBanThreshold: Long = 12L,
+    val reasons: List<String> = emptyList(),
+    val status: String = "active",
+    @ServerTimestamp val autoBannedAt: Timestamp? = null,
+    @ServerTimestamp val lastReportedAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
 data class BlockRecord(
     @DocumentId val id: String = "",
     val blockerUid: String = "",

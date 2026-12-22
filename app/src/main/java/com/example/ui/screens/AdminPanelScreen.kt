@@ -85,6 +85,7 @@ import com.example.data.UserProfile
 import com.example.ui.NeonChatViewModel
 import com.example.ui.components.BlueTickBadge
 import com.example.ui.components.LiveUserAvatar
+import com.example.ui.components.NeonIcons
 import com.example.ui.components.VersionedBannerCard
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.WarningAmber
@@ -116,7 +117,7 @@ fun AdminPanelScreen(
 ) {
     if (!viewModel.isAdmin) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("Access restricted to the NeonChat administrator.", color = DangerRed)
+            Text("Access Denied: Only Admin can view this panel.", color = DangerRed)
         }
         return
     }
@@ -128,6 +129,7 @@ fun AdminPanelScreen(
     val banner by viewModel.bannerState.collectAsStateWithLifecycle()
     val announcementsState by viewModel.announcementsState.collectAsStateWithLifecycle()
     val inboxState by viewModel.adminInboxState.collectAsStateWithLifecycle()
+    val userReportSummaries by viewModel.userReportSummariesState.collectAsStateWithLifecycle()
     val uploadProgress by viewModel.uploadProgress.collectAsStateWithLifecycle()
 
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.4f
@@ -232,7 +234,7 @@ fun AdminPanelScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Shield,
+                                imageVector = NeonIcons.AdminShieldFilled,
                                 contentDescription = null,
                                 tint = Color.White,
                                 modifier = Modifier.size(24.dp),
@@ -452,6 +454,7 @@ fun AdminPanelScreen(
                 AdminUsersList(
                     viewModel = viewModel,
                     users = filteredUsers,
+                    reportSummaries = userReportSummaries,
                     isBannedTab = selectedTab == AdminFilterTab.BANNED,
                     syncError = profileSyncError,
                     onRetrySync = { viewModel.refreshUsersDirectory() },
@@ -515,6 +518,47 @@ fun AdminPanelScreen(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val audit = userReportSummaries[user.resolvedUid]
+                    if (audit != null || (user.isBanned && user.banReason.isNotBlank())) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (user.isBanned) Color(0xFFFEF2F2) else Color(0xFFF8FAFC),
+                            border = BorderStroke(1.dp, if (user.isBanned) Color(0xFFFECACA) else Color(0xFFE2E8F0)),
+                            modifier = Modifier.fillMaxWidth().testTag("admin_report_audit_box"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (user.isBanned && user.banReason.isNotBlank()) {
+                                    Text(
+                                        text = user.banReason,
+                                        color = Color(0xFF991B1B),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                if (audit != null) {
+                                    Text(
+                                        text = "Unique Reports: ${audit.uniqueReportCount} / ${audit.autoBanThreshold} (${audit.status.uppercase()})",
+                                        color = Color(0xFF334155),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    val latestReason = audit.reasons.lastOrNull().orEmpty()
+                                    if (latestReason.isNotBlank()) {
+                                        Text(
+                                            text = "Latest: $latestReason",
+                                            color = Color(0xFF64748B),
+                                            fontSize = 11.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (!user.isBanned) {
                         OutlinedTextField(
                             value = banReasonInput,
@@ -867,6 +911,7 @@ private fun AdminEmptyState(
 private fun AdminUsersList(
     viewModel: NeonChatViewModel,
     users: List<UserProfile>,
+    reportSummaries: Map<String, com.example.data.UserReportSummary> = emptyMap(),
     isBannedTab: Boolean,
     syncError: String?,
     onRetrySync: () -> Unit,
@@ -905,6 +950,12 @@ private fun AdminUsersList(
             }
         } else {
             items(users, key = { it.resolvedUid }) { user ->
+                val reportAudit = reportSummaries[user.resolvedUid]
+                val isAutoBanned = user.isBanned && (
+                    user.banReason.contains("Robot", ignoreCase = true) ||
+                        user.banReason.contains("Auto-Banned", ignoreCase = true) ||
+                        user.banReason.contains("Automatically banned", ignoreCase = true)
+                    )
                 val pillBg = when {
                     user.isBanned -> Color(0xFFFEE2E2)
                     else -> SkyBadgeBg
@@ -914,6 +965,7 @@ private fun AdminUsersList(
                     else -> SkyBadgeFg
                 }
                 val pillText = when {
+                    isAutoBanned -> "AUTO-BANNED"
                     user.isBanned -> "BANNED"
                     user.online -> "ONLINE"
                     else -> "ACTIVE"
@@ -962,6 +1014,27 @@ private fun AdminUsersList(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            val uniqueCount = reportAudit?.uniqueReportCount ?: 0L
+                            val threshold = reportAudit?.autoBanThreshold ?: 0L
+                            if (user.isBanned && user.banReason.isNotBlank()) {
+                                Text(
+                                    text = "[${user.banReason}]" + if (uniqueCount > 0L) " (Reports: $uniqueCount/$threshold)" else "",
+                                    fontSize = 11.5.sp,
+                                    color = Color(0xFFB91C1C),
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            } else if (uniqueCount > 0L) {
+                                Text(
+                                    text = "Unique Reports: $uniqueCount/$threshold",
+                                    fontSize = 11.5.sp,
+                                    color = WarningAmber,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         Surface(

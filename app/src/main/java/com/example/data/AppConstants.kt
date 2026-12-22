@@ -3,8 +3,10 @@ package com.example.data
 import com.google.firebase.Timestamp
 
 const val ADMIN_EMAIL = "ayazbugti100@gmail.com"
-const val MAX_MEDIA_RAW_BYTES = 220 * 1024 // 220 KB raw (<= ~294 KB Base64, safely under 1 MiB)
+const val MAX_MEDIA_RAW_BYTES = 220 * 1024 // Per-doc chunk size (<= ~294 KB Base64, safely under 1 MiB)
 const val MAX_MEDIA_BASE64_LEN = 350_000
+const val MAX_STORY_VIDEO_BYTES = 20 * 1024 * 1024 // 20 MB max video size via chunked upload
+const val CHUNKED_MEDIA_MARKER = "_chunked_"
 const val STORY_DURATION_MS = 24L * 60L * 60L * 1000L
 
 const val MAX_DIM_BANNER = 1280
@@ -123,3 +125,98 @@ fun getDirectApkDownloadUrl(owner: String, repo: String): String {
     return "https://github.com/$cleanOwner/$cleanRepo/releases/latest/download/neon-chat-latest.apk"
 }
 
+const val MIN_AUTO_BAN_REPORTS = 10
+const val MAX_AUTO_BAN_REPORTS = 15
+const val AUTO_BAN_REASON = "Auto-Banned by Robot (Algorithm)"
+
+/**
+ * Result returned by [canOpenChat] describing whether a one-way block prevents opening the chat
+ * or using messaging, voice notes, media, or calls.
+ */
+data class ChatAccessStatus(
+    val allowed: Boolean,
+    val message: String,
+    val disableCalls: Boolean,
+    val disableVoice: Boolean,
+    val disableMedia: Boolean,
+    val disableMessages: Boolean,
+)
+
+sealed class OutgoingActionResult<out T> {
+    data class Allowed<T>(val value: T) : OutgoingActionResult<T>()
+    data class Blocked(val reason: String, val actionType: String) : OutgoingActionResult<Nothing>()
+}
+
+/**
+ * Pure helper checking one-way block state: returns true if [targetUserId] has blocked
+ * [currentUserId] according to [blockedByMap] (`blockerId -> Set<blockedUserId>`).
+ */
+fun isUserBlockedBy(
+    currentUserId: String,
+    targetUserId: String,
+    blockedByMap: Map<String, Set<String>>,
+): Boolean {
+    if (currentUserId.isBlank() || targetUserId.isBlank() || currentUserId == targetUserId) return false
+    return blockedByMap[targetUserId]?.contains(currentUserId) == true
+}
+
+/**
+ * Evaluates chat access for [currentUserId] attempting to open or interact with [targetUserId].
+ */
+fun canOpenChat(
+    currentUserId: String,
+    targetUserId: String,
+    blockedByMap: Map<String, Set<String>>,
+): ChatAccessStatus {
+    if (isUserBlockedBy(currentUserId, targetUserId, blockedByMap)) {
+        return ChatAccessStatus(
+            allowed = false,
+            message = "You have been blocked",
+            disableCalls = true,
+            disableVoice = true,
+            disableMedia = true,
+            disableMessages = true,
+        )
+    }
+    return ChatAccessStatus(
+        allowed = true,
+        message = "",
+        disableCalls = false,
+        disableVoice = false,
+        disableMedia = false,
+        disableMessages = false,
+    )
+}
+
+/**
+ * Guards outgoing actions (`"message"`, `"voice"`, `"media"`, `"call"`) against one-way blocks.
+ */
+inline fun <T> guardOutgoingAction(
+    actionType: String,
+    currentUserId: String,
+    targetUserId: String,
+    blockedByMap: Map<String, Set<String>>,
+    onAllowed: () -> T,
+): OutgoingActionResult<T> {
+    val status = canOpenChat(currentUserId, targetUserId, blockedByMap)
+    if (!status.allowed) {
+        return OutgoingActionResult.Blocked(reason = status.message, actionType = actionType)
+    }
+    return OutgoingActionResult.Allowed(onAllowed())
+}
+
+/**
+ * Computes a stable per-account auto-ban threshold strictly within [10, 15] (never > 15).
+ */
+fun computeAutoBanThreshold(targetUid: String): Int {
+    val safeHash = targetUid.trim().hashCode().and(0x7fffffff)
+    return MIN_AUTO_BAN_REPORTS + (safeHash % (MAX_AUTO_BAN_REPORTS - MIN_AUTO_BAN_REPORTS + 1))
+}
+
+/**
+ * Returns true once [uniqueReporterCount] reaches [threshold] (clamped strictly to 10..15).
+ */
+fun shouldAutoBanAccount(uniqueReporterCount: Int, threshold: Int): Boolean {
+    val clamped = threshold.coerceIn(MIN_AUTO_BAN_REPORTS, MAX_AUTO_BAN_REPORTS)
+    return uniqueReporterCount >= clamped
+}

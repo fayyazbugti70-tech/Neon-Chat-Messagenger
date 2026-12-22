@@ -7,8 +7,12 @@ import android.util.Base64
 import android.util.LruCache
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 /**
@@ -82,6 +86,29 @@ object MediaCache {
         }
     }
 
+    private val chunkedPathRegex = Regex("^(.*)${Regex.escape(CHUNKED_MEDIA_MARKER)}(\\d+)$")
+
+    fun cacheVideoBytes(
+        context: Context,
+        docPath: String,
+        mediaVersion: Long,
+        updatedAtMillis: Long,
+        bytes: ByteArray,
+    ): File? {
+        if (docPath.isBlank() || bytes.isEmpty()) return null
+        return try {
+            val cacheKey = buildMediaCacheKey(docPath, mediaVersion, updatedAtMillis)
+            val outFile = videoDiskFile(context, cacheKey)
+            val tmpFile = File(outFile.parentFile, "${outFile.name}.tmp")
+            tmpFile.writeBytes(bytes)
+            if (outFile.exists()) outFile.delete()
+            tmpFile.renameTo(outFile)
+            outFile
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun loadVideoFile(
         context: Context,
         db: FirebaseFirestore,
@@ -94,12 +121,47 @@ object MediaCache {
         val outFile = videoDiskFile(context, cacheKey)
         if (outFile.exists() && outFile.length() > 0L) return@withContext outFile
 
+        // Also check version-agnostic docPath cache written right after local upload
+        val uploadFallbackFile = videoDiskFile(context, buildMediaCacheKey(docPath, mediaVersion, 0L))
+        if (uploadFallbackFile.exists() && uploadFallbackFile.length() > 0L) {
+            return@withContext uploadFallbackFile
+        }
+
         return@withContext try {
-            val snap = db.document(docPath).get().await()
-            val b64 = snap.getString("base64Data").orEmpty()
-            if (b64.isBlank()) return@withContext null
-            val bytes = Base64.decode(b64, Base64.NO_WRAP)
-            outFile.writeBytes(bytes)
+            val chunkMatch = chunkedPathRegex.matchEntire(docPath)
+            val bytes: ByteArray = if (chunkMatch != null) {
+                val basePath = chunkMatch.groupValues[1]
+                val chunkCount = chunkMatch.groupValues[2].toIntOrNull() ?: return@withContext null
+                if (chunkCount <= 0) return@withContext null
+                val combined = ByteArrayOutputStream()
+                val indices = (0 until chunkCount).toList()
+                for (batch in indices.chunked(4)) {
+                    val decodedBatch = coroutineScope {
+                        batch.map { idx ->
+                            async {
+                                val snap = db.document("${basePath}_$idx").get().await()
+                                val b64 = snap.getString("base64Data").orEmpty()
+                                if (b64.isBlank()) null else Base64.decode(b64, Base64.NO_WRAP)
+                            }
+                        }.awaitAll()
+                    }
+                    for (part in decodedBatch) {
+                        if (part == null) return@withContext null
+                        combined.write(part)
+                    }
+                }
+                combined.toByteArray()
+            } else {
+                val snap = db.document(docPath).get().await()
+                val b64 = snap.getString("base64Data").orEmpty()
+                if (b64.isBlank()) return@withContext null
+                Base64.decode(b64, Base64.NO_WRAP)
+            }
+            if (bytes.isEmpty()) return@withContext null
+            val tmpFile = File(outFile.parentFile, "${outFile.name}.tmp")
+            tmpFile.writeBytes(bytes)
+            if (outFile.exists()) outFile.delete()
+            tmpFile.renameTo(outFile)
             outFile
         } catch (_: Exception) {
             null

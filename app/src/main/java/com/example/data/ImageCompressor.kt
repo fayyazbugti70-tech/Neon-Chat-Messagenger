@@ -295,18 +295,19 @@ object ImageCompressor {
         }
 
     /**
-     * Reads a picked gallery video for story upload. Supports optional free Cloudinary unsigned
-     * video upload when configured; otherwise enforces the Spark-plan 220 KB Firestore doc budget.
+     * Reads a picked gallery video for story upload (up to MAX_STORY_VIDEO_BYTES = 20 MB).
+     * Automatically splits raw bytes into Firestore-safe 220 KB Base64 chunks so videos upload
+     * cleanly without hitting any single-document 220 KB wall.
      */
     suspend fun prepareStoryVideo(context: Context, uri: Uri): Result<PreparedVideoResult> =
         withContext(Dispatchers.IO) {
             try {
                 val resolver = context.contentResolver
                 val mimeType = resolver.getType(uri)?.takeIf { it.startsWith("video/") } ?: "video/mp4"
-                val hardCap = if (isCloudinaryConfigured()) 12 * 1024 * 1024 else MAX_MEDIA_RAW_BYTES
+                val hardCap = MAX_STORY_VIDEO_BYTES
                 val readFromStream: (java.io.InputStream) -> ByteArray = { stream ->
                     val out = ByteArrayOutputStream()
-                    val buf = ByteArray(16 * 1024)
+                    val buf = ByteArray(32 * 1024)
                     var total = 0
                     while (true) {
                         val read = stream.read(buf)
@@ -314,11 +315,7 @@ object ImageCompressor {
                         total += read
                         if (total > hardCap) {
                             throw IllegalStateException(
-                                if (isCloudinaryConfigured()) {
-                                    "Video exceeds the 12 MB upload limit. Pick a shorter clip."
-                                } else {
-                                    "Video exceeds 220 KB Spark limit. Pick a shorter clip or photo, or configure free Cloudinary in Secrets."
-                                }
+                                "Video is larger than 20 MB. Please trim it slightly or choose a shorter clip."
                             )
                         }
                         out.write(buf, 0, read)
@@ -334,12 +331,25 @@ object ImageCompressor {
                 if (bytes.isEmpty()) {
                     return@withContext Result.failure(IllegalArgumentException("Selected video file is empty."))
                 }
-                val base64 = if (bytes.size <= MAX_MEDIA_RAW_BYTES) {
-                    Base64.encodeToString(bytes, Base64.NO_WRAP)
-                } else {
-                    ""
+
+                // Split raw bytes into <= 220 KB chunks so every Firestore media doc stays strictly under rule limits.
+                val chunkSize = MAX_MEDIA_RAW_BYTES
+                val chunks = ArrayList<VideoChunk>((bytes.size + chunkSize - 1) / chunkSize)
+                var offset = 0
+                while (offset < bytes.size) {
+                    val end = minOf(offset + chunkSize, bytes.size)
+                    val len = end - offset
+                    val sliceB64 = Base64.encodeToString(bytes, offset, len, Base64.NO_WRAP)
+                    chunks.add(VideoChunk(base64 = sliceB64, rawByteSize = len))
+                    offset = end
                 }
-                Result.success(PreparedVideoResult(bytes = bytes, base64 = base64, mimeType = mimeType))
+                Result.success(
+                    PreparedVideoResult(
+                        bytes = bytes,
+                        chunks = chunks,
+                        mimeType = mimeType,
+                    )
+                )
             } catch (e: OutOfMemoryError) {
                 Result.failure(IllegalStateException("Video is too large for device memory.", e))
             } catch (e: Exception) {
@@ -396,8 +406,15 @@ object ImageCompressor {
         }
 }
 
+data class VideoChunk(
+    val base64: String,
+    val rawByteSize: Int,
+)
+
 data class PreparedVideoResult(
     val bytes: ByteArray,
-    val base64: String,
+    val chunks: List<VideoChunk>,
     val mimeType: String,
-)
+) {
+    val base64: String get() = if (chunks.size == 1) chunks.first().base64 else ""
+}

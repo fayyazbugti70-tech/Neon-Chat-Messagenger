@@ -4,6 +4,8 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
 
 data class ChatPrefsSnapshot(
     val pinnedChatIds: Set<String> = emptySet(),
@@ -16,11 +18,13 @@ data class ChatPrefsSnapshot(
     val hiddenMessageIds: Set<String> = emptySet(),
     val drafts: Map<String, String> = emptyMap(),
     val hasCompletedProfile: Boolean = false,
+    val cachedProfile: UserProfile? = null,
 )
 
 /**
  * Device-local preferences for chat list and story actions (pin, mute, lock, favourites, block,
- * hidden updates, drafts) so every menu action persists reliably across app restarts.
+ * hidden updates, drafts) plus authoritative local profile snapshot so updates persist reliably
+ * across app restarts without reverting or re-prompting setup.
  */
 class ChatPrefs(context: Context, userId: String) {
     private val prefs = context.getSharedPreferences("neon_chat_prefs_$userId", Context.MODE_PRIVATE)
@@ -35,6 +39,14 @@ class ChatPrefs(context: Context, userId: String) {
                 draftMap[k.removePrefix("draft_")] = v
             }
         }
+        val cachedProf = prefs.getString("cached_profile_json", null)?.let(::decodeProfileJson)
+        val completed = prefs.getBoolean("profile_completed", false) || (
+            cachedProf != null && (
+                cachedProf.profileCompleted ||
+                    cachedProf.displayName.trim().length >= 2 ||
+                    cachedProf.username.isNotBlank()
+                )
+            )
         return ChatPrefsSnapshot(
             pinnedChatIds = prefs.getStringSet("pinned", emptySet())?.toSet().orEmpty(),
             mutedChatIds = prefs.getStringSet("muted", emptySet())?.toSet().orEmpty(),
@@ -45,7 +57,24 @@ class ChatPrefs(context: Context, userId: String) {
             hiddenStoryAuthorIds = prefs.getStringSet("hidden_story_authors", emptySet())?.toSet().orEmpty(),
             hiddenMessageIds = prefs.getStringSet("hidden_msgs", emptySet())?.toSet().orEmpty(),
             drafts = draftMap,
-            hasCompletedProfile = prefs.getBoolean("profile_completed", false),
+            hasCompletedProfile = completed,
+            cachedProfile = cachedProf,
+        )
+    }
+
+    fun getCachedProfile(): UserProfile? = _state.value.cachedProfile
+
+    fun saveCachedProfile(profile: UserProfile, syncCommit: Boolean = false) {
+        val json = encodeProfileJson(profile)
+        val markCompleted = profile.profileCompleted ||
+            profile.displayName.trim().length >= 2 ||
+            profile.username.isNotBlank()
+        val editor = prefs.edit().putString("cached_profile_json", json)
+        if (markCompleted) editor.putBoolean("profile_completed", true)
+        if (syncCommit) editor.commit() else editor.apply()
+        _state.value = _state.value.copy(
+            cachedProfile = profile,
+            hasCompletedProfile = _state.value.hasCompletedProfile || markCompleted,
         )
     }
 
@@ -54,6 +83,78 @@ class ChatPrefs(context: Context, userId: String) {
         prefs.edit().putBoolean("profile_completed", completed).apply()
         _state.value = load()
     }
+
+    private fun encodeProfileJson(p: UserProfile): String {
+        val allowedArr = JSONArray()
+        p.profileAllowedUids.forEach { allowedArr.put(it) }
+        return JSONObject().apply {
+            put("id", p.id)
+            put("uid", p.resolvedUid)
+            put("displayName", p.displayName)
+            put("username", p.username)
+            put("usernameLower", p.usernameLower.ifBlank { p.username.lowercase() })
+            put("email", p.email)
+            put("bio", p.bio)
+            put("avatarUrl", p.avatarUrl)
+            put("avatarMediaPath", p.avatarMediaPath)
+            put("avatarMediaVersion", p.avatarMediaVersion)
+            put("profileVersion", p.profileVersion)
+            put("role", p.role)
+            put("isBanned", p.isBanned)
+            put("banReason", p.banReason)
+            put("profileCompleted", p.profileCompleted)
+            put("verified", p.verified)
+            put("showOnlineStatus", p.showOnlineStatus)
+            put("profileVisibility", p.profileVisibility)
+            put("profileMaxAllowed", p.profileMaxAllowed)
+            put("profileAllowedUids", allowedArr)
+            put("darkModeEnabled", p.darkModeEnabled)
+            put("notificationsEnabled", p.notificationsEnabled)
+            put("readReceiptsEnabled", p.readReceiptsEnabled)
+        }.toString()
+    }
+
+    private fun decodeProfileJson(raw: String): UserProfile? = runCatching {
+        val o = JSONObject(raw)
+        val uid = o.optString("uid").ifBlank { o.optString("id") }
+        if (uid.isBlank()) return@runCatching null
+        val allowedArr = o.optJSONArray("profileAllowedUids")
+        val allowed = buildList {
+            if (allowedArr != null) {
+                for (i in 0 until allowedArr.length()) {
+                    val v = allowedArr.optString(i)
+                    if (v.isNotBlank()) add(v)
+                }
+            }
+        }
+        val username = o.optString("username")
+        UserProfile(
+            id = o.optString("id").ifBlank { uid },
+            uid = uid,
+            displayName = o.optString("displayName"),
+            username = username,
+            usernameLower = o.optString("usernameLower").ifBlank { username.lowercase() },
+            email = o.optString("email"),
+            bio = o.optString("bio"),
+            avatarUrl = o.optString("avatarUrl"),
+            avatarMediaPath = o.optString("avatarMediaPath"),
+            avatarMediaVersion = o.optLong("avatarMediaVersion", 0L),
+            profileVersion = o.optLong("profileVersion", 1L).coerceAtLeast(1L),
+            role = o.optString("role", "USER").ifBlank { "USER" },
+            isBanned = o.optBoolean("isBanned", false),
+            banReason = o.optString("banReason"),
+            profileCompleted = o.optBoolean("profileCompleted", false),
+            verified = o.optBoolean("verified", false),
+            online = false,
+            showOnlineStatus = o.optBoolean("showOnlineStatus", true),
+            profileVisibility = o.optString("profileVisibility", "everyone").ifBlank { "everyone" },
+            profileMaxAllowed = o.optLong("profileMaxAllowed", 0L),
+            profileAllowedUids = allowed,
+            darkModeEnabled = o.optBoolean("darkModeEnabled", false),
+            notificationsEnabled = o.optBoolean("notificationsEnabled", true),
+            readReceiptsEnabled = o.optBoolean("readReceiptsEnabled", true),
+        )
+    }.getOrNull()
 
     fun toggleSet(key: String, ids: Collection<String>) {
         val current = prefs.getStringSet(key, emptySet())?.toMutableSet() ?: mutableSetOf()

@@ -1,10 +1,15 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
 import android.graphics.drawable.ColorDrawable
 import android.media.AudioAttributes
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
-import android.widget.VideoView
+import android.view.Surface
+import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -14,6 +19,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -84,6 +90,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -109,7 +116,9 @@ import com.example.ui.NeonChatViewModel
 import com.example.ui.components.LiveUserAvatar
 import com.example.ui.components.VersionedRemoteImage
 import com.example.ui.theme.StoryGradients
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 
 private val StorySendGreen = Color(0xFF22C55E)
@@ -175,37 +184,14 @@ fun StoryEditorDialog(
                 contentAlignment = Alignment.Center,
             ) {
                 if (isVideo) {
-                    var previewPlayerRef by remember(mediaUri) { mutableStateOf<VideoView?>(null) }
-                    DisposableEffect(mediaUri) {
-                        onDispose {
-                            previewPlayerRef?.stopPlayback()
-                            previewPlayerRef = null
-                        }
-                    }
-                    AndroidView(
-                        factory = { ctx ->
-                            VideoView(ctx).apply {
-                                setBackgroundColor(android.graphics.Color.BLACK)
-                                setAudioAttributes(
-                                    AudioAttributes.Builder()
-                                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                                        .build()
-                                )
-                                setVideoURI(mediaUri)
-                                setOnPreparedListener { mp ->
-                                    mp.isLooping = true
-                                    mp.setVolume(1f, 1f)
-                                    mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
-                                    start()
-                                }
-                                setOnErrorListener { _, _, _ -> true }
-                                previewPlayerRef = this
-                            }
-                        },
+                    NeonTextureVideoPlayer(
+                        videoUri = mediaUri,
+                        cropContain = cropContain,
+                        isLooping = true,
+                        isPaused = isUploading,
+                        isMuted = false,
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black)
                             .clip(RoundedCornerShape(14.dp))
                             .graphicsLayer { rotationZ = animatedRotation },
                     )
@@ -275,10 +261,34 @@ fun StoryEditorDialog(
                     .padding(horizontal = 14.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (!inlineError.isNullOrBlank()) {
+                if (isUploading && !uploadLabel.isNullOrBlank()) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = Color(0xCC7F1D1D),
+                        color = Color(0xCC0C4A6E),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = uploadLabel,
+                                color = Color.White,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                } else if (!inlineError.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xCC1E293B),
+                        border = BorderStroke(1.dp, Color(0xFF475569)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
@@ -671,61 +681,37 @@ fun StoryViewerDialog(
                                 modifier = Modifier.padding(24.dp),
                             )
                         } else if (videoSourceUri != null) {
-                            var activeMediaPlayer by remember(story.id) { mutableStateOf<MediaPlayer?>(null) }
-                            var activeVideoView by remember(story.id) { mutableStateOf<VideoView?>(null) }
-                            DisposableEffect(story.id) {
-                                onDispose {
-                                    activeVideoView?.stopPlayback()
-                                    activeVideoView = null
-                                    activeMediaPlayer = null
-                                }
-                            }
-                            LaunchedEffect(isMuted, activeMediaPlayer) {
-                                val vol = if (isMuted) 0f else 1f
-                                runCatching { activeMediaPlayer?.setVolume(vol, vol) }
-                            }
-                            AndroidView(
-                                factory = { ctx ->
-                                    VideoView(ctx).apply {
-                                        setBackgroundColor(android.graphics.Color.BLACK)
-                                        setAudioAttributes(
-                                            AudioAttributes.Builder()
-                                                .setUsage(AudioAttributes.USAGE_MEDIA)
-                                                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                                                .build()
-                                        )
-                                        setVideoURI(videoSourceUri)
-                                        setOnPreparedListener { mp ->
-                                            activeMediaPlayer = mp
-                                            val realMs = mp.duration.takeIf { it > 0 } ?: 10000
-                                            durationMs = realMs.coerceIn(2000, 60000)
-                                            mp.isLooping = false
-                                            val vol = if (isMuted) 0f else 1f
-                                            mp.setVolume(vol, vol)
-                                            mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
-                                            start()
-                                        }
-                                        setOnErrorListener { _, _, _ ->
-                                            videoError = true
-                                            true
-                                        }
-                                        setOnCompletionListener {
-                                            if (currentIndex + 1 < queue.size) currentIndex += 1 else onDismiss()
-                                        }
-                                        activeVideoView = this
-                                    }
+                            NeonTextureVideoPlayer(
+                                videoUri = videoSourceUri,
+                                cropContain = story.cropContain,
+                                isLooping = false,
+                                isPaused = effectivePaused,
+                                isMuted = isMuted,
+                                onDurationReady = { realMs ->
+                                    durationMs = realMs.coerceIn(2000, 60000)
                                 },
-                                update = { vv ->
-                                    if (effectivePaused && vv.isPlaying) vv.pause()
-                                    else if (!effectivePaused && !vv.isPlaying) vv.start()
+                                onError = {
+                                    videoError = true
+                                },
+                                onCompleted = {
+                                    if (currentIndex + 1 < queue.size) currentIndex += 1 else onDismiss()
                                 },
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(Color.Black)
                                     .graphicsLayer { rotationZ = story.rotationDeg.toFloat() },
                             )
                         } else {
-                            CircularProgressIndicator(color = Color.White)
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(color = Color.White)
+                                Text(
+                                    text = "Loading video…",
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    fontSize = 13.sp,
+                                )
+                            }
                         }
                     }
                     else -> {
@@ -1262,3 +1248,214 @@ private fun ForceOpaqueBlackDialogWindow() {
         window.setDimAmount(1f)
     }
 }
+
+/**
+ * Hardware-friendly TextureView + MediaPlayer wrapper paired with an instant
+ * MediaMetadataRetriever first-frame thumbnail so video previews and playback
+ * support Compose clipping/rotation and never appear stuck black.
+ */
+@Composable
+private fun NeonTextureVideoPlayer(
+    videoUri: Uri,
+    cropContain: Boolean,
+    isLooping: Boolean,
+    isPaused: Boolean,
+    isMuted: Boolean,
+    modifier: Modifier = Modifier,
+    onDurationReady: (Int) -> Unit = {},
+    onError: () -> Unit = {},
+    onCompleted: () -> Unit = {},
+) {
+    val context = LocalContext.current
+    val currentCropContain by androidx.compose.runtime.rememberUpdatedState(cropContain)
+    val currentIsPaused by androidx.compose.runtime.rememberUpdatedState(isPaused)
+    val currentIsMuted by androidx.compose.runtime.rememberUpdatedState(isMuted)
+    val currentOnDurationReady by androidx.compose.runtime.rememberUpdatedState(onDurationReady)
+    val currentOnError by androidx.compose.runtime.rememberUpdatedState(onError)
+    val currentOnCompleted by androidx.compose.runtime.rememberUpdatedState(onCompleted)
+
+    var thumbnail by remember(videoUri) { mutableStateOf<Bitmap?>(null) }
+    var firstFrameRendered by remember(videoUri) { mutableStateOf(false) }
+    var playerRef by remember(videoUri) { mutableStateOf<MediaPlayer?>(null) }
+    var surfaceRef by remember(videoUri) { mutableStateOf<Surface?>(null) }
+    var videoW by remember(videoUri) { mutableIntStateOf(0) }
+    var videoH by remember(videoUri) { mutableIntStateOf(0) }
+    var textureRef by remember(videoUri) { mutableStateOf<TextureView?>(null) }
+
+    LaunchedEffect(videoUri) {
+        firstFrameRendered = false
+        thumbnail = withContext(Dispatchers.IO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                if (videoUri.scheme == "http" || videoUri.scheme == "https") {
+                    retriever.setDataSource(videoUri.toString(), emptyMap())
+                } else {
+                    retriever.setDataSource(context, videoUri)
+                }
+                retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            } catch (_: Exception) {
+                null
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+    }
+
+    fun applyTransform(tv: TextureView, vw: Int, vh: Int, contain: Boolean) {
+        if (vw <= 0 || vh <= 0 || tv.width <= 0 || tv.height <= 0) return
+        val viewW = tv.width.toFloat()
+        val viewH = tv.height.toFloat()
+        val videoRatio = vw.toFloat() / vh.toFloat()
+        val viewRatio = viewW / viewH
+        val scaleX: Float
+        val scaleY: Float
+        if (contain) {
+            if (videoRatio > viewRatio) {
+                scaleX = 1f
+                scaleY = viewRatio / videoRatio
+            } else {
+                scaleX = videoRatio / viewRatio
+                scaleY = 1f
+            }
+        } else {
+            if (videoRatio > viewRatio) {
+                scaleX = videoRatio / viewRatio
+                scaleY = 1f
+            } else {
+                scaleX = 1f
+                scaleY = viewRatio / videoRatio
+            }
+        }
+        val matrix = Matrix()
+        matrix.setScale(scaleX, scaleY, viewW / 2f, viewH / 2f)
+        tv.setTransform(matrix)
+    }
+
+    LaunchedEffect(cropContain, videoW, videoH, textureRef) {
+        textureRef?.let { tv ->
+            applyTransform(tv, videoW, videoH, cropContain)
+        }
+    }
+
+    LaunchedEffect(isMuted, playerRef) {
+        val vol = if (isMuted) 0f else 1f
+        runCatching { playerRef?.setVolume(vol, vol) }
+    }
+
+    LaunchedEffect(isPaused, playerRef) {
+        val mp = playerRef ?: return@LaunchedEffect
+        runCatching {
+            if (isPaused && mp.isPlaying) mp.pause()
+            else if (!isPaused && !mp.isPlaying) mp.start()
+        }
+    }
+
+    DisposableEffect(videoUri) {
+        onDispose {
+            runCatching { playerRef?.stop() }
+            runCatching { playerRef?.reset() }
+            runCatching { playerRef?.release() }
+            playerRef = null
+            runCatching { surfaceRef?.release() }
+            surfaceRef = null
+            textureRef = null
+        }
+    }
+
+    Box(
+        modifier = modifier.background(Color.Black),
+        contentAlignment = Alignment.Center,
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                TextureView(ctx).apply {
+                    isOpaque = false
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                            textureRef = this@apply
+                            val surf = Surface(st)
+                            surfaceRef = surf
+                            val mp = MediaPlayer()
+                            playerRef = mp
+                            try {
+                                mp.setAudioAttributes(
+                                    AudioAttributes.Builder()
+                                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                                        .build()
+                                )
+                                mp.setSurface(surf)
+                                if (videoUri.scheme == "http" || videoUri.scheme == "https") {
+                                    mp.setDataSource(videoUri.toString())
+                                } else {
+                                    mp.setDataSource(ctx, videoUri)
+                                }
+                                mp.isLooping = isLooping
+                                mp.setOnVideoSizeChangedListener { _, w, h ->
+                                    if (w > 0 && h > 0) {
+                                        videoW = w
+                                        videoH = h
+                                        applyTransform(this@apply, w, h, currentCropContain)
+                                    }
+                                }
+                                mp.setOnInfoListener { _, what, _ ->
+                                    if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                                        firstFrameRendered = true
+                                    }
+                                    false
+                                }
+                                mp.setOnPreparedListener { prepared ->
+                                    videoW = prepared.videoWidth
+                                    videoH = prepared.videoHeight
+                                    applyTransform(this@apply, videoW, videoH, currentCropContain)
+                                    val vol = if (currentIsMuted) 0f else 1f
+                                    prepared.setVolume(vol, vol)
+                                    if (prepared.duration > 0) currentOnDurationReady(prepared.duration)
+                                    if (!currentIsPaused) prepared.start()
+                                }
+                                mp.setOnCompletionListener { currentOnCompleted() }
+                                mp.setOnErrorListener { _, _, _ ->
+                                    currentOnError()
+                                    true
+                                }
+                                mp.prepareAsync()
+                            } catch (_: Exception) {
+                                currentOnError()
+                            }
+                        }
+
+                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                            applyTransform(this@apply, videoW, videoH, currentCropContain)
+                        }
+
+                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                            runCatching { playerRef?.stop() }
+                            runCatching { playerRef?.reset() }
+                            runCatching { playerRef?.release() }
+                            playerRef = null
+                            runCatching { surfaceRef?.release() }
+                            surfaceRef = null
+                            return true
+                        }
+
+                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                            if (!firstFrameRendered) firstFrameRendered = true
+                        }
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        val thumb = thumbnail
+        if (!firstFrameRendered && thumb != null) {
+            Image(
+                bitmap = thumb.asImageBitmap(),
+                contentDescription = "Video preview",
+                contentScale = if (cropContain) ContentScale.Fit else ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+

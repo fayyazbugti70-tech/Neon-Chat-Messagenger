@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -22,6 +23,7 @@ import com.example.data.MAX_DIM_AVATAR
 import com.example.data.MAX_DIM_BANNER
 import com.example.data.MAX_DIM_CHAT_IMAGE
 import com.example.data.MAX_DIM_STORY
+import com.example.data.MediaCache
 import com.example.data.NeonNotifications
 import com.example.data.NetworkMonitor
 import com.example.data.RecordedVoiceResult
@@ -30,9 +32,16 @@ import com.example.data.StoryViewer
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.UserProfileCache
+import com.example.data.UserReportSummary
+import com.example.data.ChatAccessStatus
+import com.example.data.OutgoingActionResult
+import com.example.data.buildMediaCacheKey
+import com.example.data.canOpenChat
 import com.example.data.computeNextRetryState
 import com.example.data.extractFirestoreMessage
+import com.example.data.guardOutgoingAction
 import com.example.data.isSoleAdmin
+import com.example.data.isUserBlockedBy
 import com.example.data.mergeMessagesWithDedup
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.messaging.FirebaseMessaging
@@ -50,9 +59,12 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -109,28 +121,81 @@ class NeonChatViewModel(
     private val _bannedState = MutableStateFlow<String?>(null)
     val bannedState: StateFlow<String?> = _bannedState.asStateFlow()
 
-    val myProfileState: StateFlow<UiState<UserProfile?>> = repository.observeMyProfile(currentUserId)
-        .map<UserProfile?, UiState<UserProfile?>> { profile ->
-            _lastSyncMs.value = System.currentTimeMillis()
-            if (profile != null) {
-                profileCache.put(profile)
-                if (profile.isBanned && !isAdmin) {
-                    _bannedState.value = profile.banReason.trim()
-                        .ifBlank { "Account is banned until unbanned by admin." }
-                } else {
-                    _bannedState.value = null
-                }
-                if (profile.profileCompleted ||
-                    profile.displayName.trim().length >= 2 ||
-                    profile.username.isNotBlank()
-                ) {
-                    chatPrefs.markProfileCompleted(true)
-                }
-            }
-            UiState.Success(profile)
+    private val _localSavedProfile = MutableStateFlow<UserProfile?>(chatPrefs.getCachedProfile())
+
+    init {
+        chatPrefs.getCachedProfile()?.let { cached ->
+            profileCache.putOptimistic(cached)
         }
-        .catch { err -> emit(UiState.Error(extractFirestoreMessage(unwrapOrRethrow(err), "Failed to load profile"))) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, UiState.Loading)
+    }
+
+    private fun mergeAuthoritativeProfile(local: UserProfile?, remote: UserProfile?): UserProfile? {
+        if (remote == null) return local
+        if (local == null) return remote
+        val keepLocalFields = local.profileVersion > remote.profileVersion
+        val keepLocalAvatar = local.avatarMediaVersion > remote.avatarMediaVersion
+        return if (keepLocalFields) {
+            local.copy(
+                // Always honor server-authoritative moderation & role fields
+                isBanned = remote.isBanned,
+                banReason = remote.banReason,
+                verified = remote.verified,
+                role = remote.role.ifBlank { local.role },
+                online = remote.online,
+                lastSeen = remote.lastSeen ?: local.lastSeen,
+                profileCompleted = true,
+            )
+        } else {
+            remote.copy(
+                avatarUrl = if (keepLocalAvatar) local.avatarUrl else remote.avatarUrl,
+                avatarMediaPath = if (keepLocalAvatar) local.avatarMediaPath else remote.avatarMediaPath,
+                avatarMediaVersion = if (keepLocalAvatar) local.avatarMediaVersion else remote.avatarMediaVersion,
+                profileCompleted = remote.profileCompleted || local.profileCompleted ||
+                    remote.displayName.trim().length >= 2 || remote.username.isNotBlank(),
+            )
+        }
+    }
+
+    val myProfileState: StateFlow<UiState<UserProfile?>> = combine(
+        repository.observeMyProfile(currentUserId)
+            .map<UserProfile?, UiState<UserProfile?>> { UiState.Success(it) }
+            .onStart { emit(UiState.Loading) }
+            .catch { err -> emit(UiState.Error(extractFirestoreMessage(unwrapOrRethrow(err), "Failed to load profile"))) },
+        _localSavedProfile,
+    ) { remoteState, localProfile ->
+        when (remoteState) {
+            is UiState.Success -> {
+                _lastSyncMs.value = System.currentTimeMillis()
+                val merged = mergeAuthoritativeProfile(localProfile, remoteState.data)
+                if (merged != null) {
+                    profileCache.put(merged)
+                    if (merged.isBanned && !isAdmin) {
+                        _bannedState.value = merged.banReason.trim()
+                            .ifBlank { "Account is banned until unbanned by admin." }
+                    } else {
+                        _bannedState.value = null
+                    }
+                    if (merged.profileCompleted ||
+                        merged.displayName.trim().length >= 2 ||
+                        merged.username.isNotBlank()
+                    ) {
+                        chatPrefs.saveCachedProfile(merged)
+                    }
+                }
+                UiState.Success(merged)
+            }
+            is UiState.Loading -> {
+                if (localProfile != null) UiState.Success(localProfile) else UiState.Loading
+            }
+            is UiState.Error -> {
+                if (localProfile != null) UiState.Success(localProfile) else remoteState
+            }
+        }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        chatPrefs.getCachedProfile()?.let { UiState.Success(it) } ?: UiState.Loading,
+    )
 
     val blocksState: StateFlow<List<BlockRecord>> = repository.observeBlocks(currentUserId)
         .catch { emit(emptyList()) }
@@ -144,12 +209,46 @@ class NeonChatViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
-    val blockedByUids: StateFlow<Set<String>> = blocksState
+    /**
+     * Real-time block map keyed as `blockerUid -> Set<blockedUid>`, matching
+     * `isUserBlockedBy(currentUserId, targetUserId, blockedByMap)`.
+     */
+    val blockedByMap: StateFlow<Map<String, Set<String>>> = blocksState
         .map { list ->
-            list.filter { it.blockedUid == currentUserId }
-                .mapNotNull { it.blockerUid.takeIf(String::isNotBlank) }
-                .toSet()
+            list.filter { it.blockerUid.isNotBlank() && it.blockedUid.isNotBlank() }
+                .groupBy { it.blockerUid }
+                .mapValues { (_, records) -> records.map { it.blockedUid }.toSet() }
         }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    fun isBlockedBy(targetUid: String): Boolean {
+        return isUserBlockedBy(currentUserId, targetUid, blockedByMap.value)
+    }
+
+    fun canOpenChatWith(targetUid: String): ChatAccessStatus {
+        return canOpenChat(currentUserId, targetUid, blockedByMap.value)
+    }
+
+    fun resolvePartnerUidForChat(chatId: String): String {
+        val fromThreads = (chatsState.value as? UiState.Success)?.data
+            ?.firstOrNull { it.id == chatId }
+            ?.partnerUid(currentUserId)
+            .orEmpty()
+        if (fromThreads.isNotBlank()) return fromThreads
+        val parts = chatId.split("__")
+        if (parts.size == 2) {
+            return if (parts[0] == currentUserId) parts[1] else if (parts[1] == currentUserId) parts[0] else ""
+        }
+        return ""
+    }
+
+    fun canOpenChatById(chatId: String): ChatAccessStatus {
+        val partnerUid = resolvePartnerUidForChat(chatId)
+        return canOpenChat(currentUserId, partnerUid, blockedByMap.value)
+    }
+
+    val blockedByUids: StateFlow<Set<String>> = blockedByMap
+        .map { map -> map.filterValues { currentUserId in it }.keys }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
     val mutualBlockedUids: StateFlow<Set<String>> = combine(iBlockedUids, blockedByUids) { mine, theirs ->
@@ -162,10 +261,14 @@ class NeonChatViewModel(
         .map<List<ChatThread>, UiState<List<ChatThread>>> { threads ->
             _lastSyncMs.value = System.currentTimeMillis()
             _cachedChats.value = threads
+            val blockedByNow = blockedByMap.value
+            val iBlockedNow = iBlockedUids.value
             threads.forEach { thread ->
                 val partner = thread.partnerUid(currentUserId)
                 profileCache.ensureListening(partner)
-                if (_isAppForeground.value &&
+                val isBlockedEither = isUserBlockedBy(currentUserId, partner, blockedByNow) || partner in iBlockedNow
+                if (!isBlockedEither &&
+                    _isAppForeground.value &&
                     thread.lastMessageSenderId.isNotBlank() &&
                     thread.lastMessageSenderId != currentUserId &&
                     (thread.lastMessageStatus == "sent" || thread.lastMessageStatus.isBlank()) &&
@@ -176,7 +279,11 @@ class NeonChatViewModel(
                         viewModelScope.launch { repository.markChatDelivered(thread) }
                     }
                 }
-                if (initialChatsLoaded && thread.unreadBy == currentUserId && thread.unreadCount > 0L) {
+                if (!isBlockedEither &&
+                    initialChatsLoaded &&
+                    thread.unreadBy == currentUserId &&
+                    thread.unreadCount > 0L
+                ) {
                     val senderName = profileCache.get(thread.lastMessageSenderId)?.displayName ?: "Neon Chat"
                     if (thread.id != _activeChatId.value && (myProfileState.value as? UiState.Success)?.data?.notificationsEnabled != false) {
                         NeonNotifications.showNotification(
@@ -326,6 +433,15 @@ class NeonChatViewModel(
         MutableStateFlow(UiState.Success(emptyList()))
     }
 
+    val userReportSummariesState: StateFlow<Map<String, UserReportSummary>> = if (isAdmin) {
+        repository.observeUserReportSummaries()
+            .map { list -> list.associateBy { it.targetUid.ifBlank { it.id } } }
+            .catch { emit(emptyMap()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
+    } else {
+        MutableStateFlow(emptyMap())
+    }
+
     private val serverMessagesFlow: StateFlow<UiState<List<ChatMessage>>> = _activeChatId
         .flatMapLatest { chatId ->
             if (chatId.isNullOrBlank()) flowOf(UiState.Success(emptyList()))
@@ -339,8 +455,13 @@ class NeonChatViewModel(
         _activeChatId,
         serverMessagesFlow,
         _pendingMessagesByChat,
-    ) { chatId, serverState, pendingMap ->
+        blockedByMap,
+    ) { chatId, serverState, pendingMap, currentBlockedByMap ->
         if (chatId.isNullOrBlank()) return@combine UiState.Success(emptyList())
+        val partnerUid = resolvePartnerUidForChat(chatId)
+        if (isUserBlockedBy(currentUserId, partnerUid, currentBlockedByMap)) {
+            return@combine UiState.Success(emptyList())
+        }
         when (serverState) {
             is UiState.Success -> {
                 val pending = pendingMap[chatId].orEmpty()
@@ -426,12 +547,16 @@ class NeonChatViewModel(
                         if (!silent) _toastEvents.tryEmit("Profile checked — complete setup to continue.")
                         return@onSuccess
                     }
-                    profileCache.put(profile)
-                    if (profile.profileCompleted ||
-                        profile.displayName.trim().length >= 2 ||
-                        profile.username.isNotBlank()
-                    ) {
-                        chatPrefs.markProfileCompleted(true)
+                    val merged = mergeAuthoritativeProfile(_localSavedProfile.value, profile)
+                    if (merged != null) {
+                        _localSavedProfile.value = merged
+                        profileCache.put(merged)
+                        if (merged.profileCompleted ||
+                            merged.displayName.trim().length >= 2 ||
+                            merged.username.isNotBlank()
+                        ) {
+                            chatPrefs.saveCachedProfile(merged)
+                        }
                     }
                     if (profile.isBanned && !isAdmin) {
                         val reason = profile.banReason.trim()
@@ -462,12 +587,16 @@ class NeonChatViewModel(
             result.onSuccess { profile ->
                 _lastSyncMs.value = System.currentTimeMillis()
                 if (profile != null) {
-                    profileCache.put(profile)
-                    if (profile.profileCompleted ||
-                        profile.displayName.trim().length >= 2 ||
-                        profile.username.isNotBlank()
-                    ) {
-                        chatPrefs.markProfileCompleted(true)
+                    val merged = mergeAuthoritativeProfile(_localSavedProfile.value, profile)
+                    if (merged != null) {
+                        _localSavedProfile.value = merged
+                        profileCache.put(merged)
+                        if (merged.profileCompleted ||
+                            merged.displayName.trim().length >= 2 ||
+                            merged.username.isNotBlank()
+                        ) {
+                            chatPrefs.saveCachedProfile(merged)
+                        }
                     }
                     if (profile.isBanned && !isAdmin) {
                         val reason = profile.banReason.trim()
@@ -571,10 +700,15 @@ class NeonChatViewModel(
     }
 
     fun startChatWith(partnerUid: String, onOpen: (String) -> Unit) {
+        val status = canOpenChatWith(partnerUid)
+        if (!status.allowed) {
+            _toastEvents.tryEmit(status.message)
+            return
+        }
         val existingThread = (chatsState.value as? UiState.Success)?.data?.firstOrNull {
             partnerUid in it.participantIds
         }
-        if (existingThread == null && partnerUid in mutualBlockedUids.value) {
+        if (existingThread == null && partnerUid in iBlockedUids.value) {
             _toastEvents.tryEmit("Blocked: chat cannot be started while blocked.")
             return
         }
@@ -631,7 +765,8 @@ class NeonChatViewModel(
                             found == null -> onResult(true, "Account not found")
                             found.resolvedUid == currentUserId -> onResult(true, "Cannot add your own account")
                             found.resolvedUid in existingPartnerUids -> onResult(true, "Already added in chat")
-                            found.resolvedUid in mutualBlockedUids.value -> onResult(true, "Blocked: cannot add a blocked account")
+                            isBlockedBy(found.resolvedUid) -> onResult(true, "You have been blocked")
+                            found.resolvedUid in iBlockedUids.value -> onResult(true, "Blocked: cannot add a blocked account")
                             else -> {
                                 val partnerUid = found.resolvedUid
                                 profileCache.put(found)
@@ -717,7 +852,13 @@ class NeonChatViewModel(
             return
         }
         val partnerUid = chat.partnerUid(currentUserId)
-        if (partnerUid in mutualBlockedUids.value) {
+        val actionType = if (imageUri != null) "media" else "message"
+        val guard = guardOutgoingAction(actionType, currentUserId, partnerUid, blockedByMap.value) { Unit }
+        if (guard is OutgoingActionResult.Blocked) {
+            _toastEvents.tryEmit(guard.reason)
+            return
+        }
+        if (partnerUid in iBlockedUids.value) {
             _toastEvents.tryEmit("Blocked: message, photo, or voice note cannot go through")
             return
         }
@@ -789,7 +930,13 @@ class NeonChatViewModel(
                     val current = _pendingMessagesByChat.value[chat.id].orEmpty()
                     _pendingMessagesByChat.value = _pendingMessagesByChat.value +
                         (chat.id to current.filterNot { it.clientTempId == tempId })
-                    _toastEvents.tryEmit("Blocked: message, photo, or voice note cannot go through")
+                    _toastEvents.tryEmit(
+                        if (errMsg.contains("You have been blocked", ignoreCase = true) || isBlockedBy(partnerUid)) {
+                            "You have been blocked"
+                        } else {
+                            "Blocked: message, photo, or voice note cannot go through"
+                        }
+                    )
                 } else {
                     addOrUpdatePending(chat.id, pendingMsg.copy(status = computeNextRetryState("sending", false)))
                     _toastEvents.tryEmit("Waiting for internet — tap message to retry.")
@@ -800,7 +947,14 @@ class NeonChatViewModel(
 
     fun retryMessage(chat: ChatThread, pendingMsg: ChatMessage) {
         val partnerUid = chat.partnerUid(currentUserId)
-        if (partnerUid in mutualBlockedUids.value) {
+        if (isBlockedBy(partnerUid)) {
+            val current = _pendingMessagesByChat.value[chat.id].orEmpty()
+            _pendingMessagesByChat.value = _pendingMessagesByChat.value +
+                (chat.id to current.filterNot { it.clientTempId == pendingMsg.clientTempId })
+            _toastEvents.tryEmit("You have been blocked")
+            return
+        }
+        if (partnerUid in iBlockedUids.value) {
             val current = _pendingMessagesByChat.value[chat.id].orEmpty()
             _pendingMessagesByChat.value = _pendingMessagesByChat.value +
                 (chat.id to current.filterNot { it.clientTempId == pendingMsg.clientTempId })
@@ -829,7 +983,13 @@ class NeonChatViewModel(
                     val current = _pendingMessagesByChat.value[chat.id].orEmpty()
                     _pendingMessagesByChat.value = _pendingMessagesByChat.value +
                         (chat.id to current.filterNot { it.clientTempId == pendingMsg.clientTempId })
-                    _toastEvents.tryEmit("Blocked: message, photo, or voice note cannot go through")
+                    _toastEvents.tryEmit(
+                        if (err?.message.orEmpty().contains("You have been blocked", ignoreCase = true) || isBlockedBy(partnerUid)) {
+                            "You have been blocked"
+                        } else {
+                            "Blocked: message, photo, or voice note cannot go through"
+                        }
+                    )
                 } else {
                     addOrUpdatePending(chat.id, pendingMsg.copy(status = "failed"))
                     _toastEvents.tryEmit("Still offline — will retry automatically.")
@@ -870,7 +1030,12 @@ class NeonChatViewModel(
             return
         }
         val partnerUid = chat.partnerUid(currentUserId)
-        if (partnerUid in mutualBlockedUids.value) {
+        val guard = guardOutgoingAction("voice", currentUserId, partnerUid, blockedByMap.value) { Unit }
+        if (guard is OutgoingActionResult.Blocked) {
+            _toastEvents.tryEmit(guard.reason)
+            return
+        }
+        if (partnerUid in iBlockedUids.value) {
             _toastEvents.tryEmit("Blocked: message, photo, or voice note cannot go through")
             return
         }
@@ -889,7 +1054,10 @@ class NeonChatViewModel(
             )
             _uploadProgress.value = null
             res.onFailure { err ->
-                val msg = if (err.message.orEmpty().contains("Blocked", ignoreCase = true) ||
+                val errMsg = err.message.orEmpty()
+                val msg = if (errMsg.contains("You have been blocked", ignoreCase = true) || isBlockedBy(partnerUid)) {
+                    "You have been blocked"
+                } else if (errMsg.contains("Blocked", ignoreCase = true) ||
                     (err as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
                 ) {
                     "Blocked: message, photo, or voice note cannot go through"
@@ -980,7 +1148,12 @@ class NeonChatViewModel(
 
     fun forwardMessagesToChat(targetChat: ChatThread, messages: List<ChatMessage>) {
         val partnerUid = targetChat.partnerUid(currentUserId)
-        if (partnerUid in mutualBlockedUids.value) {
+        val guard = guardOutgoingAction("message", currentUserId, partnerUid, blockedByMap.value) { Unit }
+        if (guard is OutgoingActionResult.Blocked) {
+            _toastEvents.tryEmit(guard.reason)
+            return
+        }
+        if (partnerUid in iBlockedUids.value) {
             _toastEvents.tryEmit("Blocked: message, photo, or voice note cannot go through")
             return
         }
@@ -1073,6 +1246,7 @@ class NeonChatViewModel(
                     compressed = res.getOrNull()
                 }
                 _uploadProgress.value = "Saving profile…"
+                val currentProf = _localSavedProfile.value ?: (myProfileState.value as? UiState.Success)?.data
                 val result = repository.claimProfileAtomic(
                     displayName = displayName,
                     rawUsername = rawUsername,
@@ -1080,9 +1254,27 @@ class NeonChatViewModel(
                     email = currentUserEmail,
                     isAdminAccount = isAdmin,
                     compressedAvatar = compressed,
+                    minAvatarMediaVersion = currentProf?.avatarMediaVersion ?: 0L,
+                    minProfileVersion = currentProf?.profileVersion ?: 0L,
                 )
                 result.onSuccess { savedProfile ->
-                    chatPrefs.markProfileCompleted(true)
+                    withContext(Dispatchers.IO) {
+                        if (compressed != null && savedProfile.avatarMediaPath.isNotBlank()) {
+                            runCatching {
+                                val bmp = BitmapFactory.decodeByteArray(compressed.bytes, 0, compressed.bytes.size)
+                                if (bmp != null) {
+                                    val cacheKey = buildMediaCacheKey(
+                                        savedProfile.avatarMediaPath,
+                                        savedProfile.avatarMediaVersion,
+                                        0L,
+                                    )
+                                    MediaCache.put(appContext, savedProfile.avatarMediaPath, cacheKey, bmp, compressed.bytes)
+                                }
+                            }
+                        }
+                        chatPrefs.saveCachedProfile(savedProfile, syncCommit = true)
+                    }
+                    _localSavedProfile.value = savedProfile
                     profileCache.putOptimistic(savedProfile)
                     _toastEvents.tryEmit("Profile saved & synced live!")
                     onSuccess()
@@ -1188,13 +1380,24 @@ class NeonChatViewModel(
                 _toastEvents.tryEmit(msg)
                 return@launch
             }
-            _uploadProgress.value = "Uploading video story…"
+            val prepared = prep.getOrThrow()
+            _uploadProgress.value = "Uploading video…"
             val res = repository.postVideoStory(
                 caption = caption,
-                video = prep.getOrThrow(),
+                video = prepared,
                 rotationDeg = rotationDeg,
                 cropContain = cropContain,
                 audience = audience,
+                onProgress = { label -> _uploadProgress.value = label },
+                onMediaPathReady = { mediaDocPath ->
+                    MediaCache.cacheVideoBytes(
+                        context = appContext,
+                        docPath = mediaDocPath,
+                        mediaVersion = 1L,
+                        updatedAtMillis = 0L,
+                        bytes = prepared.bytes,
+                    )
+                },
             )
             _uploadProgress.value = null
             res.onSuccess { _toastEvents.tryEmit("Video story posted!"); onDone() }
@@ -1372,7 +1575,17 @@ class NeonChatViewModel(
     fun submitReport(category: String, subject: String, details: String, targetUid: String = "", onDone: () -> Unit = {}) {
         viewModelScope.launch {
             repository.submitReport(category, subject, details, targetUid)
-                .onSuccess { _toastEvents.tryEmit("Sent to Admin Inbox"); onDone() }
+                .onSuccess { res ->
+                    val toast = when {
+                        res.autoBanned -> "Account automatically banned after ${res.uniqueReportCount} unique reports."
+                        res.duplicateReporter -> "Already reported by you. Details forwarded to Admin."
+                        category.equals("REPORT", ignoreCase = true) && targetUid.isNotBlank() && res.autoBanThreshold > 0 ->
+                            "Report recorded (${res.uniqueReportCount}/${res.autoBanThreshold})."
+                        else -> "Sent to Admin Inbox"
+                    }
+                    _toastEvents.tryEmit(toast)
+                    onDone()
+                }
                 .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not send report.")) }
         }
     }
@@ -1382,6 +1595,16 @@ class NeonChatViewModel(
     }
 
     fun togglePreference(field: String, enabled: Boolean) {
+        _localSavedProfile.value?.let { cur ->
+            val updated = when (field) {
+                "darkModeEnabled" -> cur.copy(darkModeEnabled = enabled)
+                "notificationsEnabled" -> cur.copy(notificationsEnabled = enabled)
+                "readReceiptsEnabled" -> cur.copy(readReceiptsEnabled = enabled)
+                else -> cur
+            }
+            _localSavedProfile.value = updated
+            chatPrefs.saveCachedProfile(updated)
+        }
         viewModelScope.launch { repository.updatePreference(field, enabled) }
     }
 
@@ -1391,6 +1614,16 @@ class NeonChatViewModel(
         profileMaxAllowed: Long,
         profileAllowedUids: List<String>,
     ) {
+        _localSavedProfile.value?.let { cur ->
+            val updated = cur.copy(
+                showOnlineStatus = showOnlineStatus,
+                profileVisibility = profileVisibility,
+                profileMaxAllowed = profileMaxAllowed,
+                profileAllowedUids = profileAllowedUids,
+            )
+            _localSavedProfile.value = updated
+            chatPrefs.saveCachedProfile(updated)
+        }
         viewModelScope.launch {
             repository.updatePrivacySettings(
                 showOnlineStatus = showOnlineStatus,

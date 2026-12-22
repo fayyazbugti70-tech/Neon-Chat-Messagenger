@@ -132,10 +132,12 @@ import com.example.data.ConnectionState
 import com.example.data.UiState
 import com.example.data.VoicePlayerHelper
 import com.example.data.VoiceRecorderHelper
+import com.example.data.isUserBlockedBy
 import com.example.ui.NeonChatViewModel
 import com.example.ui.components.BlueTickBadge
 import com.example.ui.components.DoodleWallpaperBackground
 import com.example.ui.components.LiveUserAvatar
+import com.example.ui.components.NeonIcons
 import com.example.ui.components.OfflineStatusStrip
 import com.example.ui.components.SendPhotoConfirmChip
 import com.example.ui.components.VersionedRemoteImage
@@ -301,15 +303,23 @@ fun ChatRoomScreen(
             }
         }
     }
+    val blockedByMap by viewModel.blockedByMap.collectAsStateWithLifecycle()
     val partner = partnerId?.let { liveProfiles[it] }
     val partnerName = partner?.displayName?.ifBlank { "@${partner.username}" } ?: "NeonChat"
     val iBlocked = partnerId != null && partnerId in iBlockedUids
-    val theyBlocked = partnerId != null && partnerId in blockedByUids
+    val theyBlocked = partnerId != null && isUserBlockedBy(viewModel.currentUserId, partnerId, blockedByMap)
     val isBlockedEitherWay = iBlocked || theyBlocked
     val isPartnerTyping = !isBlockedEitherWay &&
         (currentChat?.typingUid?.let { it.isNotBlank() && it != viewModel.currentUserId } == true)
     val myReadReceipts = (myProfileState as? UiState.Success)?.data?.readReceiptsEnabled != false
     val receiptsActive = myReadReceipts && (partner?.readReceiptsEnabled != false)
+
+    LaunchedEffect(theyBlocked) {
+        if (theyBlocked) {
+            viewModel.showToast("You have been blocked")
+            onBack()
+        }
+    }
 
     LaunchedEffect(isBlockedEitherWay) {
         if (isBlockedEitherWay) {
@@ -325,7 +335,8 @@ fun ChatRoomScreen(
         }
     }
 
-    LaunchedEffect(currentChat?.id, messagesState) {
+    LaunchedEffect(currentChat?.id, messagesState, isBlockedEitherWay) {
+        if (isBlockedEitherWay) return@LaunchedEffect
         val chat = currentChat ?: return@LaunchedEffect
         val list = (messagesState as? UiState.Success)?.data ?: return@LaunchedEffect
         viewModel.markChatRead(chat, list)
@@ -567,13 +578,13 @@ fun ChatRoomScreen(
                                 showOnlineDot = !isBlockedEitherWay,
                                 viewerUid = viewModel.currentUserId,
                                 isAdminViewer = viewModel.isAdmin,
-                                isMutualBlocked = isBlockedEitherWay,
+                                isMutualBlocked = iBlocked,
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(partnerName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (!isBlockedEitherWay && partner?.verified == true) {
+                                    if (!iBlocked && partner?.verified == true) {
                                         Spacer(modifier = Modifier.width(5.dp))
                                         BlueTickBadge(size = 15.dp)
                                     }
@@ -586,7 +597,8 @@ fun ChatRoomScreen(
                                     ) == true
                                 )
                                 val sub = when {
-                                    isBlockedEitherWay -> "Blocked"
+                                    theyBlocked -> "You have been blocked"
+                                    iBlocked -> "Blocked"
                                     isPartnerTyping -> "typing…"
                                     partnerOnlineVisible -> "Online"
                                     else -> "Offline"
@@ -661,7 +673,7 @@ fun ChatRoomScreen(
                             text = if (iBlocked) {
                                 "You blocked this contact. Tap to unblock"
                             } else {
-                                "Blocked: messages, photos, and voice notes cannot be sent"
+                                "You have been blocked"
                             },
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -993,8 +1005,8 @@ fun ChatRoomScreen(
             Column(modifier = Modifier.fillMaxSize()) {
                 OfflineStatusStrip(connectionState = connectionState)
 
-                val pinnedMsg = remember(visibleMessages) {
-                    visibleMessages.lastOrNull { it.pinned && !it.deleted }
+                val pinnedMsg = remember(visibleMessages, theyBlocked) {
+                    if (theyBlocked) null else visibleMessages.lastOrNull { it.pinned && !it.deleted }
                 }
                 if (pinnedMsg != null) {
                     val pinnedIdx = visibleMessages.indexOfFirst { it.id == pinnedMsg.id }
@@ -1041,7 +1053,46 @@ fun ChatRoomScreen(
                     }
                 }
 
-                when (val state = messagesState) {
+                if (theyBlocked) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(28.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.testTag("blocked_by_partner_card"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 22.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.Block,
+                                    contentDescription = "Blocked",
+                                    tint = DangerRed,
+                                    modifier = Modifier.size(40.dp),
+                                )
+                                Text(
+                                    text = "You have been blocked",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = DangerRed,
+                                )
+                                Text(
+                                    text = "You cannot open messages, send texts, voice notes, or photos while blocked.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                    }
+                } else when (val state = messagesState) {
                     is UiState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = WhatsAppGreen) }
                     is UiState.Error -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) { Text(state.message, color = DangerRed) }
                     is UiState.Success -> {
@@ -1410,7 +1461,7 @@ fun ChatRoomScreen(
             onDismissRequest = { showVerifyCodeDialog = false },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Filled.VerifiedUser, contentDescription = null, tint = WhatsAppGreen)
+                    Icon(NeonIcons.AdminShieldFilled, contentDescription = null, tint = WhatsAppGreen)
                     Text("Verify security code")
                 }
             },
