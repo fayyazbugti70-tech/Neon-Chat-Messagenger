@@ -496,6 +496,8 @@ fun AdminPanelScreen(
                         fallbackName = user.displayName,
                         size = 44.dp,
                         showOnlineDot = true,
+                        viewerUid = viewModel.currentUserId,
+                        isAdminViewer = true,
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Row(
@@ -1084,6 +1086,8 @@ private fun AdminUsersList(
                             fallbackName = user.displayName,
                             size = 44.dp,
                             showOnlineDot = !user.isBanned,
+                            viewerUid = viewModel.currentUserId,
+                            isAdminViewer = true,
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {

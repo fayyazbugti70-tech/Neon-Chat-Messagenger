@@ -577,7 +577,7 @@ fun ChatRoomScreen(
                                 size = 40.dp,
                                 showOnlineDot = !isBlockedEitherWay,
                                 viewerUid = viewModel.currentUserId,
-                                isAdminViewer = viewModel.isAdmin,
+                                isAdminViewer = false,
                                 isMutualBlocked = iBlocked,
                             )
                             Spacer(modifier = Modifier.width(10.dp))
@@ -592,7 +592,7 @@ fun ChatRoomScreen(
                                 val partnerOnlineVisible = !isBlockedEitherWay && (
                                     partner?.isOnlineVisibleTo(
                                         viewerUid = viewModel.currentUserId,
-                                        isAdminViewer = viewModel.isAdmin,
+                                        isAdminViewer = false,
                                         nowMs = presenceNowMs,
                                     ) == true
                                 )
@@ -1433,7 +1433,7 @@ fun ChatRoomScreen(
                                     fallbackName = targetName,
                                     size = 38.dp,
                                     viewerUid = viewModel.currentUserId,
-                                    isAdminViewer = viewModel.isAdmin,
+                                    isAdminViewer = false,
                                 )
                                 Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {

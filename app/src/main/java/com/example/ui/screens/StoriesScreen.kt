@@ -123,6 +123,7 @@ fun StoriesScreen(
     // Periodic 60s ticker so stories auto-remove the moment they pass 24 hours
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
+        viewModel.refreshStories()
         while (true) {
             delay(60_000L)
             nowMillis = System.currentTimeMillis()
@@ -301,15 +302,16 @@ fun StoriesScreen(
                     }
                 }
                 is UiState.Error -> {
-                    Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                        Text(state.message, color = DangerRed)
+                    // Never show a fatal story load error; silently re-hydrate in the background
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = NeonCyan)
                     }
                 }
                 is UiState.Success -> {
                     // Enforce 24h auto-expiry and mutual block filtering continuously on the client
                     val activeStories = remember(state.data, nowMillis, mutualBlockedUids) {
                         state.data.filter {
-                            isStoryActive(it.expiresAt, nowMillis) &&
+                            isStoryActive(it.expiresAt, it.createdAt, nowMillis) &&
                                 it.authorId !in mutualBlockedUids
                         }
                     }
@@ -373,6 +375,8 @@ fun StoriesScreen(
                                                     profile = myProfile,
                                                     fallbackName = viewModel.initialDisplayName,
                                                     size = 54.dp,
+                                                    viewerUid = viewModel.currentUserId,
+                                                    isAdminViewer = false,
                                                 )
                                             }
                                             Box(
@@ -413,6 +417,7 @@ fun StoriesScreen(
                                             profile = myProfile,
                                             label = "My status",
                                             seen = false,
+                                            viewerUid = viewModel.currentUserId,
                                             onClick = {
                                                 viewingQueue = myStories
                                                 viewingStartIndex = 0
@@ -435,6 +440,7 @@ fun StoriesScreen(
                                         profile = authorProfile,
                                         label = label,
                                         seen = allSeen,
+                                        viewerUid = viewModel.currentUserId,
                                         onClick = {
                                             viewingQueue = authorList
                                             viewingStartIndex = firstUnseen
@@ -914,6 +920,7 @@ private fun StripAuthorBubble(
     profile: UserProfile?,
     label: String,
     seen: Boolean,
+    viewerUid: String,
     onClick: () -> Unit,
 ) {
     Column(
@@ -933,6 +940,8 @@ private fun StripAuthorBubble(
                 profile = profile,
                 fallbackName = label,
                 size = 54.dp,
+                viewerUid = viewerUid,
+                isAdminViewer = false,
             )
         }
         Spacer(Modifier.height(5.dp))

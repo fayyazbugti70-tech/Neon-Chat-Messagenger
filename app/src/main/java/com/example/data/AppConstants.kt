@@ -120,6 +120,12 @@ fun isStoryActive(expiresAt: Timestamp?, nowMillis: Long): Boolean {
     return expiresAt.toDate().time > nowMillis
 }
 
+fun isStoryActive(expiresAt: Timestamp?, createdAt: Timestamp?, nowMillis: Long): Boolean {
+    if (expiresAt != null) return expiresAt.toDate().time > nowMillis
+    if (createdAt != null) return (createdAt.toDate().time + STORY_DURATION_MS) > nowMillis
+    return true
+}
+
 fun readOptionalBuildConfig(fieldName: String): String {
     return try {
         val field = com.example.BuildConfig::class.java.getField(fieldName)

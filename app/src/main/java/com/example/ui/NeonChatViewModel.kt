@@ -28,6 +28,7 @@ import com.example.data.NeonNotifications
 import com.example.data.NetworkMonitor
 import com.example.data.RecordedVoiceResult
 import com.example.data.StoryItem
+import com.example.data.StoryLocalCache
 import com.example.data.StoryViewer
 import com.example.data.UiState
 import com.example.data.UserProfile
@@ -43,6 +44,7 @@ import com.example.data.formatModeratorBanReason
 import com.example.data.guardOutgoingAction
 import com.example.data.isModeratorEmail
 import com.example.data.isSoleAdmin
+import com.example.data.isStoryActive
 import com.example.data.isUserBlockedBy
 import com.example.data.mergeMessagesWithDedup
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -98,8 +100,12 @@ class NeonChatViewModel(
     private val _activeStoryId = MutableStateFlow<String?>(null)
     private val _pendingCreatedChats = MutableStateFlow<Map<String, ChatThread>>(emptyMap())
     private val _pendingMessagesByChat = MutableStateFlow<Map<String, List<ChatMessage>>>(emptyMap())
-    private val _seenStoryIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _cachedStories = MutableStateFlow(StoryLocalCache.loadActiveStories(appContext))
+    private val _storiesRefreshTrigger = MutableStateFlow(0)
+    private val _seenStoryIds = MutableStateFlow(StoryLocalCache.loadSeenIds(appContext, currentUserId))
     val seenStoryIds: StateFlow<Set<String>> = _seenStoryIds.asStateFlow()
+    private val prewarmedStoryMediaKeys = mutableSetOf<String>()
+    private val checkedStorySeenIds = mutableSetOf<String>()
     private val _locallyOpenedViewOnceIds = MutableStateFlow<Set<String>>(emptySet())
     val locallyOpenedViewOnceIds: StateFlow<Set<String>> = _locallyOpenedViewOnceIds.asStateFlow()
 
@@ -357,24 +363,110 @@ class NeonChatViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, UiState.Loading)
 
-    val storiesState: StateFlow<UiState<List<StoryItem>>> = repository.observeActiveStories(currentUserId)
-        .map<List<StoryItem>, UiState<List<StoryItem>>> { list ->
-            _lastSyncMs.value = System.currentTimeMillis()
-            list.forEach { profileCache.ensureListening(it.authorId) }
-            // Check persisted seen receipts for each active story
-            viewModelScope.launch {
-                val alreadySeen = mutableSetOf<String>()
-                list.forEach { st ->
-                    if (repository.checkStorySeen(st.id, currentUserId)) alreadySeen.add(st.id)
-                }
-                if (alreadySeen.isNotEmpty()) {
-                    _seenStoryIds.value = _seenStoryIds.value + alreadySeen
+    private fun prewarmStoryMediaAndSeen(list: List<StoryItem>) {
+        list.forEach { st ->
+            profileCache.ensureListening(st.authorId)
+            if (st.storyType == "IMAGE" && st.mediaDocPath.isNotBlank()) {
+                val key = buildMediaCacheKey(st.mediaDocPath, st.mediaVersion, 0L)
+                if (prewarmedStoryMediaKeys.add(key)) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val bmp = MediaCache.loadMediaBlob(
+                            context = appContext,
+                            db = repository.db,
+                            docPath = st.mediaDocPath,
+                            mediaVersion = st.mediaVersion,
+                            updatedAtMillis = 0L,
+                        )
+                        if (bmp == null) {
+                            viewModelScope.launch { prewarmedStoryMediaKeys.remove(key) }
+                        }
+                    }
                 }
             }
-            UiState.Success(list)
         }
-        .catch { err -> emit(UiState.Error(extractFirestoreMessage(unwrapOrRethrow(err), "Failed to load stories"))) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, UiState.Loading)
+        val toCheckSeen = list.map { it.id }.filter { it !in _seenStoryIds.value && checkedStorySeenIds.add(it) }
+        if (toCheckSeen.isNotEmpty()) {
+            viewModelScope.launch {
+                val alreadySeen = mutableSetOf<String>()
+                toCheckSeen.forEach { storyId ->
+                    if (repository.checkStorySeen(storyId, currentUserId)) alreadySeen.add(storyId)
+                }
+                if (alreadySeen.isNotEmpty()) {
+                    val updated = _seenStoryIds.value + alreadySeen
+                    _seenStoryIds.value = updated
+                    StoryLocalCache.saveSeenIds(appContext, currentUserId, updated)
+                }
+            }
+        }
+    }
+
+    val storiesState: StateFlow<UiState<List<StoryItem>>> = combine(
+        _storiesRefreshTrigger.flatMapLatest {
+            repository.observeActiveStoriesResilient(currentUserId)
+                .map<ChatRepository.StoriesSnapshot, ChatRepository.StoriesSnapshot?> { snap ->
+                    val now = System.currentTimeMillis()
+                    if (!snap.fromCache) {
+                        _lastSyncMs.value = now
+                        val active = snap.stories.filter { isStoryActive(it.expiresAt, it.createdAt, now) }
+                        StoryLocalCache.saveStories(appContext, active, now)
+                        _cachedStories.value = active
+                        prewarmStoryMediaAndSeen(active)
+                    } else if (snap.stories.isNotEmpty()) {
+                        val merged = (snap.stories + _cachedStories.value)
+                            .filter { isStoryActive(it.expiresAt, it.createdAt, now) }
+                            .distinctBy { it.id }
+                            .sortedByDescending { it.createdAt ?: com.google.firebase.Timestamp(0, 0) }
+                        if (merged != _cachedStories.value) {
+                            StoryLocalCache.saveStories(appContext, merged, now)
+                            _cachedStories.value = merged
+                        }
+                        prewarmStoryMediaAndSeen(merged)
+                    }
+                    snap
+                }
+                .onStart { emit(null) }
+                .catch { emit(null) }
+        },
+        _cachedStories,
+    ) { snapshot, cached ->
+        val now = System.currentTimeMillis()
+        val liveCached = cached.filter { isStoryActive(it.expiresAt, it.createdAt, now) }
+        val activeList = when {
+            snapshot == null -> liveCached
+            !snapshot.fromCache -> snapshot.stories.filter { isStoryActive(it.expiresAt, it.createdAt, now) }
+            else -> (snapshot.stories + liveCached)
+                .filter { isStoryActive(it.expiresAt, it.createdAt, now) }
+                .distinctBy { it.id }
+                .sortedByDescending { it.createdAt ?: com.google.firebase.Timestamp(0, 0) }
+        }
+        activeList.forEach { profileCache.ensureListening(it.authorId) }
+        UiState.Success(activeList) as UiState<List<StoryItem>>
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        initialValue = if (_cachedStories.value.isNotEmpty()) UiState.Success(_cachedStories.value) else UiState.Loading,
+    )
+
+    fun refreshStories(restartStream: Boolean = false) {
+        val now = System.currentTimeMillis()
+        val pruned = _cachedStories.value.filter { isStoryActive(it.expiresAt, it.createdAt, now) }
+        if (pruned.size != _cachedStories.value.size) {
+            StoryLocalCache.saveStories(appContext, pruned, now)
+            _cachedStories.value = pruned
+        }
+        if (restartStream) {
+            _storiesRefreshTrigger.value += 1
+        }
+        viewModelScope.launch {
+            val fetched = repository.fetchActiveStoriesOnce() ?: return@launch
+            val freshNow = System.currentTimeMillis()
+            val active = fetched.filter { isStoryActive(it.expiresAt, it.createdAt, freshNow) }
+            StoryLocalCache.saveStories(appContext, active, freshNow)
+            _cachedStories.value = active
+            _lastSyncMs.value = freshNow
+            prewarmStoryMediaAndSeen(active)
+        }
+    }
 
     val activeStoryViewers: StateFlow<List<StoryViewer>> = _activeStoryId
         .flatMapLatest { id ->
@@ -511,6 +603,7 @@ class NeonChatViewModel(
             connectionState.collect { state ->
                 if (state == ConnectionState.CONNECTED) {
                     retryAllPendingMessages()
+                    refreshStories(restartStream = true)
                     if (_isAppForeground.value) {
                         repository.updatePresence(true)
                     }
@@ -533,6 +626,7 @@ class NeonChatViewModel(
         _lastSyncMs.value = System.currentTimeMillis()
         profileCache.observeAllUsers(forceRestart = !profileCache.isSynced.value)
         verifyServerBanAndSetupStatus(silent = true)
+        refreshStories()
         viewModelScope.launch { repository.updatePresence(true) }
     }
 
@@ -646,7 +740,9 @@ class NeonChatViewModel(
     fun setActiveStory(storyId: String?, markSeen: Boolean = true) {
         _activeStoryId.value = storyId
         if (!storyId.isNullOrBlank() && markSeen) {
-            _seenStoryIds.value = _seenStoryIds.value + storyId
+            val updated = _seenStoryIds.value + storyId
+            _seenStoryIds.value = updated
+            StoryLocalCache.saveSeenIds(appContext, currentUserId, updated)
             viewModelScope.launch { repository.markStorySeen(storyId) }
         }
     }
@@ -1308,7 +1404,14 @@ class NeonChatViewModel(
             return
         }
         viewModelScope.launch {
-            repository.postTextStory(text, gradientIndex, audience)
+            repository.postTextStory(
+                text = text,
+                gradientIndex = gradientIndex,
+                audience = audience,
+                onStoryCreated = { created ->
+                    _cachedStories.value = StoryLocalCache.upsertStory(appContext, created)
+                },
+            )
                 .onSuccess { _toastEvents.tryEmit("Story posted!"); onDone() }
                 .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Failed to post story.")) }
         }
@@ -1339,13 +1442,30 @@ class NeonChatViewModel(
                 _toastEvents.tryEmit(msg)
                 return@launch
             }
+            val compressed = comp.getOrThrow()
             _uploadProgress.value = "Uploading story…"
             val res = repository.postImageStory(
                 caption = caption,
-                compressedImage = comp.getOrThrow(),
+                compressedImage = compressed,
                 rotationDeg = rotationDeg,
                 cropContain = cropContain,
                 audience = audience,
+                onMediaPathReady = { mediaDocPath ->
+                    viewModelScope.launch(Dispatchers.IO) {
+                        BitmapFactory.decodeByteArray(compressed.bytes, 0, compressed.bytes.size)?.let { bmp ->
+                            MediaCache.put(
+                                context = appContext,
+                                docPath = mediaDocPath,
+                                cacheKey = buildMediaCacheKey(mediaDocPath, 1L, 0L),
+                                bitmap = bmp,
+                                rawBytes = compressed.bytes,
+                            )
+                        }
+                    }
+                },
+                onStoryCreated = { created ->
+                    _cachedStories.value = StoryLocalCache.upsertStory(appContext, created)
+                },
             )
             _uploadProgress.value = null
             res.onSuccess { _toastEvents.tryEmit("Photo story posted!"); onDone() }
@@ -1399,6 +1519,9 @@ class NeonChatViewModel(
                         updatedAtMillis = 0L,
                         bytes = prepared.bytes,
                     )
+                },
+                onStoryCreated = { created ->
+                    _cachedStories.value = StoryLocalCache.upsertStory(appContext, created)
                 },
             )
             _uploadProgress.value = null
@@ -1473,7 +1596,11 @@ class NeonChatViewModel(
     fun deleteStory(storyId: String, onDone: () -> Unit = {}) {
         viewModelScope.launch {
             repository.deleteStory(storyId)
-                .onSuccess { _toastEvents.tryEmit("Story deleted"); onDone() }
+                .onSuccess {
+                    _cachedStories.value = StoryLocalCache.removeStory(appContext, storyId)
+                    _toastEvents.tryEmit("Story deleted")
+                    onDone()
+                }
                 .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not delete story.")) }
         }
     }
@@ -1678,6 +1805,7 @@ class NeonChatViewModel(
             )
             _localSavedProfile.value = updated
             chatPrefs.saveCachedProfile(updated)
+            profileCache.putOptimistic(updated)
         }
         viewModelScope.launch {
             repository.updatePrivacySettings(

@@ -276,6 +276,8 @@ fun SettingsScreen(
                                 profile = profile,
                                 fallbackName = viewModel.initialDisplayName.ifBlank { resolvedName.takeIf { it != "Add Name" }.orEmpty() },
                                 size = 74.dp,
+                                viewerUid = viewModel.currentUserId,
+                                isAdminViewer = false,
                                 modifier = Modifier.clip(CircleShape),
                             )
                             Surface(

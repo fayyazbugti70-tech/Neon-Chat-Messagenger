@@ -73,17 +73,38 @@ object MediaCache {
             }
         }
 
-        return@withContext try {
-            val snap = db.document(docPath).get().await()
-            val b64 = snap.getString("base64Data").orEmpty()
-            if (b64.isBlank()) return@withContext null
-            val bytes = Base64.decode(b64, Base64.NO_WRAP)
-            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
-            put(context, docPath, cacheKey, bmp, bytes)
-            bmp
-        } catch (_: Exception) {
-            null
+        // Check version-agnostic upload fallback cached locally
+        val uploadFallback = diskFile(context, buildMediaCacheKey(docPath, mediaVersion, 0L))
+        if (uploadFallback.exists() && uploadFallback.length() > 0L) {
+            BitmapFactory.decodeFile(uploadFallback.absolutePath)?.let { bmp ->
+                put(context, docPath, cacheKey, bmp)
+                return@withContext bmp
+            }
         }
+
+        val backoffMs = longArrayOf(350L, 900L, 1800L)
+        for (attempt in 0..backoffMs.lastIndex) {
+            val loaded = try {
+                val snap = db.document(docPath).get().await()
+                val b64 = snap.getString("base64Data").orEmpty()
+                if (b64.isBlank()) null
+                else {
+                    val bytes = Base64.decode(b64, Base64.NO_WRAP)
+                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    if (bmp != null) {
+                        put(context, docPath, cacheKey, bmp, bytes)
+                        bmp
+                    } else null
+                }
+            } catch (_: Exception) {
+                null
+            }
+            if (loaded != null) return@withContext loaded
+            if (attempt < backoffMs.lastIndex) {
+                kotlinx.coroutines.delay(backoffMs[attempt])
+            }
+        }
+        null
     }
 
     private val chunkedPathRegex = Regex("^(.*)${Regex.escape(CHUNKED_MEDIA_MARKER)}(\\d+)$")
@@ -114,6 +135,27 @@ object MediaCache {
         if (docPath.isBlank()) return
         runCatching { videoDiskFile(context, buildMediaCacheKey(docPath, mediaVersion, updatedAtMillis)).delete() }
         runCatching { videoDiskFile(context, buildMediaCacheKey(docPath, mediaVersion, 0L)).delete() }
+    }
+
+    private suspend fun fetchBase64DocWithRetry(
+        db: FirebaseFirestore,
+        docPath: String,
+    ): ByteArray? {
+        val backoffMs = longArrayOf(400L, 1000L, 2000L)
+        for (attempt in 0..backoffMs.lastIndex) {
+            val decoded = try {
+                val snap = db.document(docPath).get().await()
+                val b64 = snap.getString("base64Data").orEmpty()
+                if (b64.isBlank()) null else Base64.decode(b64, Base64.NO_WRAP)
+            } catch (_: Exception) {
+                null
+            }
+            if (decoded != null && decoded.isNotEmpty()) return decoded
+            if (attempt < backoffMs.lastIndex) {
+                kotlinx.coroutines.delay(backoffMs[attempt])
+            }
+        }
+        return null
     }
 
     suspend fun loadVideoFile(
@@ -147,11 +189,7 @@ object MediaCache {
                 for (batch in indices.chunked(4)) {
                     val decodedBatch = coroutineScope {
                         batch.map { idx ->
-                            async {
-                                val snap = db.document("${basePath}_$idx").get().await()
-                                val b64 = snap.getString("base64Data").orEmpty()
-                                if (b64.isBlank()) null else Base64.decode(b64, Base64.NO_WRAP)
-                            }
+                            async { fetchBase64DocWithRetry(db, "${basePath}_$idx") }
                         }.awaitAll()
                     }
                     for (part in decodedBatch) {
@@ -161,10 +199,7 @@ object MediaCache {
                 }
                 combined.toByteArray()
             } else {
-                val snap = db.document(docPath).get().await()
-                val b64 = snap.getString("base64Data").orEmpty()
-                if (b64.isBlank()) return@withContext null
-                Base64.decode(b64, Base64.NO_WRAP)
+                fetchBase64DocWithRetry(db, docPath) ?: return@withContext null
             }
             if (bytes.size <= 32) return@withContext null
             writeBytesAtomically(outFile, bytes)

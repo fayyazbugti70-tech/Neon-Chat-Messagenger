@@ -56,11 +56,13 @@ data class UserProfile(
         )
 
     fun isProfileVisibleTo(viewerUid: String?, isAdminViewer: Boolean = false): Boolean {
-        if (viewerUid.isNullOrBlank() || isAdminViewer || viewerUid == resolvedUid) return true
-        return when (profileVisibility) {
-            "everyone" -> true
+        if (!viewerUid.isNullOrBlank() && viewerUid == resolvedUid) return true
+        if (isAdminViewer) return true
+        return when (profileVisibility.trim().lowercase()) {
+            "everyone", "" -> true
             "nobody" -> false
             "selected" -> {
+                if (viewerUid.isNullOrBlank()) return false
                 val allowed = if (profileMaxAllowed > 0L) {
                     profileAllowedUids.take(profileMaxAllowed.toInt())
                 } else {
@@ -68,7 +70,7 @@ data class UserProfile(
                 }
                 viewerUid in allowed
             }
-            else -> true
+            else -> false
         }
     }
 

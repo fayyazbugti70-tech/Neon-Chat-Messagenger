@@ -9,6 +9,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
@@ -18,11 +19,13 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -1603,24 +1606,83 @@ class ChatRepository(
         return "%d:%02d".format(m, s)
     }
 
+    data class StoriesSnapshot(
+        val stories: List<StoryItem>,
+        val fromCache: Boolean,
+    )
+
     // --- 24h Stories & Seen Receipts ---
-    fun observeActiveStories(uid: String): Flow<List<StoryItem>> = flow {
+    fun observeActiveStoriesResilient(uid: String): Flow<StoriesSnapshot> = flow {
         val activeUid = requireUserId()
         check(activeUid == uid)
         emitAll(
             db.collection("stories")
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
                 .map { snap ->
                     val now = System.currentTimeMillis()
-                    snap.toObjects(StoryItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .filter { isStoryActive(it.expiresAt, now) }
+                    val items = snap.documents
+                        .mapNotNull { doc ->
+                            val raw = doc.toObject(
+                                StoryItem::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                            ) ?: return@mapNotNull null
+                            if (raw.id.isBlank()) raw.copy(id = doc.id) else raw
+                        }
+                        .filter { isStoryActive(it.expiresAt, it.createdAt, now) }
                         .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
-                }
-                .catch { error ->
-                    logStreamError(uid, error, OperationType.LIST, "stories")
-                    throw error
+                    StoriesSnapshot(
+                        stories = items,
+                        fromCache = snap.metadata.isFromCache,
+                    )
                 }
         )
+    }.retryWhen { cause, attempt ->
+        if (cause is CancellationException) return@retryWhen false
+        val stillSameUser = auth.currentUser?.uid == uid
+        if (!stillSameUser) return@retryWhen false
+        logStreamError(uid, cause, OperationType.LIST, "stories")
+        val backoffMs = (1_000L * (1L shl attempt.toInt().coerceAtMost(4))).coerceAtMost(15_000L)
+        delay(backoffMs)
+        true
+    }
+
+    fun observeActiveStories(uid: String): Flow<List<StoryItem>> =
+        observeActiveStoriesResilient(uid).map { it.stories }
+
+    suspend fun fetchActiveStoriesOnce(): List<StoryItem>? {
+        if (auth.currentUser == null) return null
+        val sources = listOf(Source.SERVER, Source.DEFAULT, Source.CACHE)
+        for (source in sources) {
+            try {
+                val snap = if (source == Source.SERVER) {
+                    withTimeout(FIRESTORE_OP_TIMEOUT_MS) {
+                        db.collection("stories").get(source).await()
+                    }
+                } else {
+                    db.collection("stories").get(source).await()
+                }
+                val now = System.currentTimeMillis()
+                val items = snap.documents
+                    .mapNotNull { doc ->
+                        val raw = doc.toObject(
+                            StoryItem::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                        ) ?: return@mapNotNull null
+                        if (raw.id.isBlank()) raw.copy(id = doc.id) else raw
+                    }
+                    .filter { isStoryActive(it.expiresAt, it.createdAt, now) }
+                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                // Don't return an empty CACHE result prematurely if SERVER already failed; return only if non-empty or SERVER succeeded
+                if (source == Source.SERVER || items.isNotEmpty()) {
+                    return items
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Fall through to next source silently
+            }
+        }
+        return null
     }
 
     fun observeStoryViewers(storyId: String): Flow<List<StoryViewer>> =
@@ -1692,6 +1754,7 @@ class ChatRepository(
         text: String,
         gradientIndex: Int,
         audience: String = "CONTACTS",
+        onStoryCreated: (StoryItem) -> Unit = {},
     ): Result<Unit> {
         val path = "stories"
         return try {
@@ -1699,19 +1762,35 @@ class ChatRepository(
             ensureNotBanned(uid)
             val cleanText = text.trim().take(300)
             require(cleanText.isNotEmpty()) { "Story text cannot be empty." }
-            val expiresAt = Timestamp(Date(System.currentTimeMillis() + STORY_DURATION_MS))
+            val nowMs = System.currentTimeMillis()
+            val createdAt = Timestamp(Date(nowMs))
+            val expiresAt = Timestamp(Date(nowMs + STORY_DURATION_MS))
             val safeAudience = if (audience == "CLOSE_FRIENDS") "CLOSE_FRIENDS" else "CONTACTS"
-            db.collection("stories").document().set(
+            val safeGradient = gradientIndex.coerceIn(0, 5).toLong()
+            val storyRef = db.collection("stories").document()
+            storyRef.set(
                 mapOf(
                     "authorId" to uid,
                     "storyType" to "TEXT",
                     "text" to cleanText,
-                    "gradientIndex" to gradientIndex.coerceIn(0, 5).toLong(),
+                    "gradientIndex" to safeGradient,
                     "audience" to safeAudience,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "expiresAt" to expiresAt,
                 )
             ).await()
+            onStoryCreated(
+                StoryItem(
+                    id = storyRef.id,
+                    authorId = uid,
+                    storyType = "TEXT",
+                    text = cleanText,
+                    gradientIndex = safeGradient,
+                    audience = safeAudience,
+                    createdAt = createdAt,
+                    expiresAt = expiresAt,
+                )
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1727,6 +1806,8 @@ class ChatRepository(
         rotationDeg: Int = 0,
         cropContain: Boolean = true,
         audience: String = "CONTACTS",
+        onMediaPathReady: (String) -> Unit = {},
+        onStoryCreated: (StoryItem) -> Unit = {},
     ): Result<Unit> {
         var path = "stories"
         return try {
@@ -1751,15 +1832,19 @@ class ChatRepository(
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )
                 ).await()
+                onMediaPathReady(mediaDocPath)
             }
             val safeRotation = ((rotationDeg % 360) + 360) % 360
             val safeAudience = if (audience == "CLOSE_FRIENDS") "CLOSE_FRIENDS" else "CONTACTS"
-            val expiresAt = Timestamp(Date(System.currentTimeMillis() + STORY_DURATION_MS))
+            val nowMs = System.currentTimeMillis()
+            val createdAt = Timestamp(Date(nowMs))
+            val expiresAt = Timestamp(Date(nowMs + STORY_DURATION_MS))
+            val cleanCaption = caption.trim().take(300)
             storyRef.set(
                 buildMap<String, Any> {
                     put("authorId", uid)
                     put("storyType", "IMAGE")
-                    put("text", caption.trim().take(300))
+                    put("text", cleanCaption)
                     if (imageUrl.isNotEmpty()) put("imageUrl", imageUrl)
                     if (mediaDocPath.isNotEmpty()) put("mediaDocPath", mediaDocPath)
                     put("mediaVersion", 1L)
@@ -1770,6 +1855,22 @@ class ChatRepository(
                     put("expiresAt", expiresAt)
                 }
             ).await()
+            onStoryCreated(
+                StoryItem(
+                    id = storyRef.id,
+                    authorId = uid,
+                    storyType = "IMAGE",
+                    text = cleanCaption,
+                    imageUrl = imageUrl,
+                    mediaDocPath = mediaDocPath,
+                    mediaVersion = 1L,
+                    rotationDeg = safeRotation.coerceIn(0, 270).toLong(),
+                    cropContain = cropContain,
+                    audience = safeAudience,
+                    createdAt = createdAt,
+                    expiresAt = expiresAt,
+                )
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1787,6 +1888,7 @@ class ChatRepository(
         audience: String = "CONTACTS",
         onProgress: (String) -> Unit = {},
         onMediaPathReady: (String) -> Unit = {},
+        onStoryCreated: (StoryItem) -> Unit = {},
     ): Result<Unit> {
         var path = "stories"
         return try {
@@ -1852,12 +1954,15 @@ class ChatRepository(
 
             val safeRotation = ((rotationDeg % 360) + 360) % 360
             val safeAudience = if (audience == "CLOSE_FRIENDS") "CLOSE_FRIENDS" else "CONTACTS"
-            val expiresAt = Timestamp(Date(System.currentTimeMillis() + STORY_DURATION_MS))
+            val nowMs = System.currentTimeMillis()
+            val createdAt = Timestamp(Date(nowMs))
+            val expiresAt = Timestamp(Date(nowMs + STORY_DURATION_MS))
+            val cleanCaption = caption.trim().take(300)
             storyRef.set(
                 buildMap<String, Any> {
                     put("authorId", uid)
                     put("storyType", "VIDEO")
-                    put("text", caption.trim().take(300))
+                    put("text", cleanCaption)
                     if (imageUrl.isNotEmpty()) put("imageUrl", imageUrl)
                     if (mediaDocPath.isNotEmpty()) put("mediaDocPath", mediaDocPath)
                     put("mediaVersion", 1L)
@@ -1868,6 +1973,22 @@ class ChatRepository(
                     put("expiresAt", expiresAt)
                 }
             ).await()
+            onStoryCreated(
+                StoryItem(
+                    id = storyRef.id,
+                    authorId = uid,
+                    storyType = "VIDEO",
+                    text = cleanCaption,
+                    imageUrl = imageUrl,
+                    mediaDocPath = mediaDocPath,
+                    mediaVersion = 1L,
+                    rotationDeg = safeRotation.coerceIn(0, 270).toLong(),
+                    cropContain = cropContain,
+                    audience = safeAudience,
+                    createdAt = createdAt,
+                    expiresAt = expiresAt,
+                )
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

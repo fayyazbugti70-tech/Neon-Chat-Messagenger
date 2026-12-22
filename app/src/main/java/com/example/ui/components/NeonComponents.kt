@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -315,8 +316,17 @@ fun VersionedRemoteImage(
             CoilVersionRegistry.evictIfUpdated(context, sourceKey, versionKey)
         }
         if (mediaDocPath.isNotBlank()) {
-            decodedBitmap = MediaCache.loadMediaBlob(context, db, mediaDocPath, mediaVersion, updatedAtMillis)
-            attemptedMediaLoad = true
+            val retryDelays = longArrayOf(0L, 2_000L, 5_000L, 10_000L)
+            for (delayMs in retryDelays) {
+                if (delayMs > 0L) kotlinx.coroutines.delay(delayMs)
+                val loaded = MediaCache.loadMediaBlob(context, db, mediaDocPath, mediaVersion, updatedAtMillis)
+                if (loaded != null) {
+                    decodedBitmap = loaded
+                    attemptedMediaLoad = true
+                    break
+                }
+                attemptedMediaLoad = true
+            }
         }
     }
 
@@ -376,52 +386,51 @@ fun LiveUserAvatar(
     val colorIdx = (profile?.resolvedUid ?: name).hashCode().and(0x7fffffff) % AvatarPalette.size
     val pair = AvatarPalette[colorIdx]
     val canViewPhoto = !isMutualBlocked && (profile?.isProfileVisibleTo(viewerUid, isAdminViewer) ?: true)
+    val shouldShowNeutralHidden = profile != null && !canViewPhoto
     val canViewOnline = !isMutualBlocked && (profile?.isOnlineVisibleTo(viewerUid, isAdminViewer) ?: false)
 
     Box(modifier = modifier.size(size)) {
-        if (canViewPhoto) {
-            VersionedRemoteImage(
-                db = db,
-                imageUrl = profile?.avatarUrl.orEmpty(),
-                mediaDocPath = profile?.avatarMediaPath.orEmpty(),
-                mediaVersion = profile?.avatarMediaVersion ?: 0L,
-                updatedAtMillis = if ((profile?.avatarMediaVersion ?: 0L) > 0L) 0L else (profile?.avatarUpdatedMillis ?: 0L),
-                contentDescription = "$name avatar",
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape),
-                fallback = {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape)
-                            .background(pair.first),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = initials,
-                            color = pair.second,
-                            fontFamily = PlusJakartaSans,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = (size.value * 0.36f).sp,
-                        )
-                    }
-                },
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape)
-                    .background(pair.first),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = initials,
-                    color = pair.second,
-                    fontFamily = PlusJakartaSans,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = (size.value * 0.36f).sp,
+        when {
+            shouldShowNeutralHidden -> {
+                NeutralPlaceholderAvatar(
+                    size = size,
+                    contentDescription = "Hidden profile avatar",
+                )
+            }
+            canViewPhoto -> {
+                VersionedRemoteImage(
+                    db = db,
+                    imageUrl = profile?.avatarUrl.orEmpty(),
+                    mediaDocPath = profile?.avatarMediaPath.orEmpty(),
+                    mediaVersion = profile?.avatarMediaVersion ?: 0L,
+                    updatedAtMillis = if ((profile?.avatarMediaVersion ?: 0L) > 0L) 0L else (profile?.avatarUpdatedMillis ?: 0L),
+                    contentDescription = "$name avatar",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(CircleShape),
+                    fallback = {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                                .background(pair.first),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = initials,
+                                color = pair.second,
+                                fontFamily = PlusJakartaSans,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = (size.value * 0.36f).sp,
+                            )
+                        }
+                    },
+                )
+            }
+            else -> {
+                NeutralPlaceholderAvatar(
+                    size = size,
+                    contentDescription = "Default profile avatar",
                 )
             }
         }
@@ -437,6 +446,30 @@ fun LiveUserAvatar(
                     .background(OnlineGreen),
             )
         }
+    }
+}
+
+@Composable
+fun NeutralPlaceholderAvatar(
+    size: Dp,
+    contentDescription: String = "Hidden profile avatar",
+    modifier: Modifier = Modifier,
+) {
+    val bg = MaterialTheme.colorScheme.surfaceVariant
+    val fg = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(bg),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Person,
+            contentDescription = contentDescription,
+            tint = fg,
+            modifier = Modifier.size(size * 0.58f),
+        )
     }
 }
 
@@ -537,6 +570,7 @@ fun StoryRingAvatar(
     fallbackName: String,
     seen: Boolean,
     size: Dp = 62.dp,
+    viewerUid: String? = null,
     onClick: () -> Unit,
 ) {
     Column(
@@ -551,7 +585,14 @@ fun StoryRingAvatar(
             active = true,
             seen = seen,
         ) {
-            LiveUserAvatar(db = db, profile = profile, fallbackName = fallbackName, size = size - 4.dp)
+            LiveUserAvatar(
+                db = db,
+                profile = profile,
+                fallbackName = fallbackName,
+                size = size - 4.dp,
+                viewerUid = viewerUid,
+                isAdminViewer = false,
+            )
         }
         Spacer(modifier = Modifier.height(4.dp))
         Text(

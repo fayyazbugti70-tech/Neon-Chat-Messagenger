@@ -864,7 +864,7 @@ fun PrivacySettingsScreen(
                                             fallbackName = contact.displayName,
                                             size = 44.dp,
                                             viewerUid = viewModel.currentUserId,
-                                            isAdminViewer = viewModel.isAdmin,
+                                            isAdminViewer = false,
                                         )
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Column(modifier = Modifier.weight(1f)) {

@@ -571,14 +571,20 @@ fun StoryViewerDialog(
             val needFetch = videoRetryAttempt > 0 || localVideoFile == null || localVideoFile?.exists() != true
             if (needFetch) {
                 videoLoadFailed = false
-                val loaded = MediaCache.loadVideoFile(
-                    context = context,
-                    db = viewModel.repository.db,
-                    docPath = story.mediaDocPath,
-                    mediaVersion = story.mediaVersion,
-                    updatedAtMillis = storyUpdatedMillis,
-                    forceRefresh = videoRetryAttempt > 0,
-                )
+                var loaded: File? = null
+                val delays = longArrayOf(0L, 1_500L)
+                for ((idx, waitMs) in delays.withIndex()) {
+                    if (waitMs > 0L) delay(waitMs)
+                    loaded = MediaCache.loadVideoFile(
+                        context = context,
+                        db = viewModel.repository.db,
+                        docPath = story.mediaDocPath,
+                        mediaVersion = story.mediaVersion,
+                        updatedAtMillis = storyUpdatedMillis,
+                        forceRefresh = videoRetryAttempt > 0 || idx > 0,
+                    )
+                    if (loaded != null) break
+                }
                 localVideoFile = loaded
                 if (loaded == null) {
                     videoLoadFailed = true
@@ -890,6 +896,8 @@ fun StoryViewerDialog(
                             profile = author,
                             fallbackName = authorTitle,
                             size = 38.dp,
+                            viewerUid = viewModel.currentUserId,
+                            isAdminViewer = false,
                         )
                         if (isOwner) {
                             Box(
@@ -1269,6 +1277,8 @@ fun StoryViewerDialog(
                                     profile = vp,
                                     fallbackName = vp?.displayName ?: "User",
                                     size = 40.dp,
+                                    viewerUid = viewModel.currentUserId,
+                                    isAdminViewer = false,
                                 )
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {

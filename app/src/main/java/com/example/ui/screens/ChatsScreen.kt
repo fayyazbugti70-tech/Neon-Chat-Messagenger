@@ -60,6 +60,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
@@ -192,7 +193,7 @@ fun ChatsScreen(
     val activeStoriesByAuthor = remember(storiesState, nowMillis, mutualBlockedUids) {
         val list = (storiesState as? UiState.Success)?.data.orEmpty()
         list
-            .filter { isStoryActive(it.expiresAt, nowMillis) && it.authorId !in mutualBlockedUids }
+            .filter { isStoryActive(it.expiresAt, it.createdAt, nowMillis) && it.authorId !in mutualBlockedUids }
             .groupBy { it.authorId }
             .mapValues { (_, items) -> items.sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE } }
     }
@@ -744,7 +745,7 @@ fun ChatsScreen(
                                             val hasActiveStory = userStories.isNotEmpty()
                                             val allStoriesSeen = hasActiveStory && userStories.all { it.id in seenStoryIds }
                                             val canShowOnline = !isUserBlockedBy(viewModel.currentUserId, user.resolvedUid, blockedByMap) &&
-                                                user.isOnlineVisibleTo(viewModel.currentUserId, viewModel.isAdmin)
+                                                user.isOnlineVisibleTo(viewModel.currentUserId, isAdminViewer = false)
                                             Column(
                                                 modifier = Modifier
                                                     .width(72.dp)
@@ -780,7 +781,7 @@ fun ChatsScreen(
                                                                 size = 46.dp,
                                                                 showOnlineDot = false,
                                                                 viewerUid = viewModel.currentUserId,
-                                                                isAdminViewer = viewModel.isAdmin,
+                                                                isAdminViewer = false,
                                                             )
                                                         }
                                                         if (canShowOnline) {
@@ -804,7 +805,7 @@ fun ChatsScreen(
                                                             size = 50.dp,
                                                             showOnlineDot = canShowOnline,
                                                             viewerUid = viewModel.currentUserId,
-                                                            isAdminViewer = viewModel.isAdmin,
+                                                            isAdminViewer = false,
                                                         )
                                                     }
                                                 }
@@ -853,7 +854,7 @@ fun ChatsScreen(
                                     db = viewModel.repository.db,
                                     user = user,
                                     viewerUid = viewModel.currentUserId,
-                                    isAdminViewer = viewModel.isAdmin,
+                                    isAdminViewer = false,
                                     showOnlineDot = !isUserBlockedBy(viewModel.currentUserId, user.resolvedUid, blockedByMap),
                                     hasActiveStory = hasActiveStory,
                                     allStoriesSeen = allStoriesSeen,
@@ -895,7 +896,7 @@ fun ChatsScreen(
                                         val matchesTab = when (selectedFilter) {
                                             ChatFilter.ALL -> true
                                             ChatFilter.UNREAD -> thread.unreadBy == viewModel.currentUserId && thread.unreadCount > 0L
-                                            ChatFilter.ONLINE -> !isBlocked && partner?.isOnlineVisibleTo(viewModel.currentUserId, viewModel.isAdmin) == true
+                                            ChatFilter.ONLINE -> !isBlocked && partner?.isOnlineVisibleTo(viewModel.currentUserId, isAdminViewer = false) == true
                                             ChatFilter.FAVS -> thread.id in prefs.favouriteChatIds
                                             ChatFilter.LIST -> thread.id in prefs.inListChatIds
                                         }
@@ -1295,7 +1296,7 @@ fun ChatsScreen(
                                         fallbackName = partner?.displayName ?: "User",
                                         size = 34.dp,
                                         viewerUid = viewModel.currentUserId,
-                                        isAdminViewer = viewModel.isAdmin,
+                                        isAdminViewer = false,
                                     )
                                     Spacer(Modifier.width(10.dp))
                                     Text(
@@ -1331,9 +1332,9 @@ fun ChatsScreen(
         val isBlockedByTarget = isUserBlockedBy(viewModel.currentUserId, p.resolvedUid, blockedByMap)
         val iBlockedTarget = p.resolvedUid in iBlockedUids
         val isContactBlocked = isBlockedByTarget || iBlockedTarget
-        // Keep target profile visible when they blocked us; hide details only if we blocked them or privacy hides it
-        val canSeeDetails = !iBlockedTarget && p.isProfileVisibleTo(viewModel.currentUserId, viewModel.isAdmin)
-        val isOnlineNow = !isContactBlocked && p.isOnlineVisibleTo(viewModel.currentUserId, viewModel.isAdmin)
+        // Strictly enforce "Show Profile to Others" (Everyone / Selected People / Nobody) for all users
+        val canSeeDetails = !iBlockedTarget && p.isProfileVisibleTo(viewModel.currentUserId, isAdminViewer = false)
+        val isOnlineNow = !isContactBlocked && p.isOnlineVisibleTo(viewModel.currentUserId, isAdminViewer = false)
         var showInfoExpanded by remember(p.resolvedUid) { mutableStateOf(false) }
 
         val displayTitle = p.displayName.ifBlank { p.username.ifBlank { "NeonChat User" } }
@@ -1445,6 +1446,22 @@ fun ChatsScreen(
                             }
                         }
 
+                        val squareHiddenPlaceholder: @Composable () -> Unit = {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color(0xFFE2E8F0)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Person,
+                                    contentDescription = "Hidden profile photo",
+                                    tint = Color(0xFF64748B),
+                                    modifier = Modifier.size(96.dp),
+                                )
+                            }
+                        }
+
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1465,7 +1482,7 @@ fun ChatsScreen(
                                     fallback = squareFallback,
                                 )
                             } else {
-                                squareFallback()
+                                squareHiddenPlaceholder()
                             }
                         }
 
@@ -1481,7 +1498,7 @@ fun ChatsScreen(
                                 val detailText = when {
                                     isBlockedByTarget -> "You have been blocked"
                                     iBlockedTarget -> "You blocked this contact."
-                                    !canSeeDetails -> "Profile photo and bio are hidden by this user's privacy settings."
+                                    !canSeeDetails -> "Profile photo, banner, and bio are hidden by this user's privacy settings."
                                     p.bio.isNotBlank() -> p.bio
                                     else -> "No bio added yet."
                                 }
@@ -1652,6 +1669,7 @@ private fun ChatThreadRow(
                         size = 46.dp,
                         showOnlineDot = false,
                         viewerUid = myUid,
+                        isAdminViewer = false,
                         isMutualBlocked = iBlockedPartner,
                     )
                 }
@@ -1676,6 +1694,7 @@ private fun ChatThreadRow(
                     size = 54.dp,
                     showOnlineDot = canShowOnlineDot,
                     viewerUid = myUid,
+                    isAdminViewer = false,
                     isMutualBlocked = iBlockedPartner,
                 )
             }
