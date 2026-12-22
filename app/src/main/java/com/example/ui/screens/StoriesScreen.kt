@@ -131,6 +131,7 @@ fun StoriesScreen(
 
     var viewingQueue by remember { mutableStateOf<List<StoryItem>>(emptyList()) }
     var viewingStartIndex by remember { mutableIntStateOf(0) }
+    var viewingSession by remember { mutableIntStateOf(0) }
     var showAddStoryModal by remember { mutableStateOf(false) }
     var pickedStoryUri by remember { mutableStateOf<Uri?>(null) }
     var pickedIsVideo by remember { mutableStateOf(false) }
@@ -415,6 +416,7 @@ fun StoriesScreen(
                                             onClick = {
                                                 viewingQueue = myStories
                                                 viewingStartIndex = 0
+                                                viewingSession += 1
                                             },
                                         )
                                     }
@@ -436,6 +438,7 @@ fun StoriesScreen(
                                         onClick = {
                                             viewingQueue = authorList
                                             viewingStartIndex = firstUnseen
+                                            viewingSession += 1
                                         },
                                     )
                                 }
@@ -511,6 +514,7 @@ fun StoriesScreen(
                                     onClick = {
                                         viewingQueue = myStories
                                         viewingStartIndex = idx
+                                        viewingSession += 1
                                     },
                                     onLongClick = {},
                                 )
@@ -535,6 +539,7 @@ fun StoriesScreen(
                                     onClick = {
                                         viewingQueue = authorQueue
                                         viewingStartIndex = startIdx
+                                        viewingSession += 1
                                     },
                                     onLongClick = { hideMenuStory = story },
                                 )
@@ -573,6 +578,7 @@ fun StoriesScreen(
                                         onClick = {
                                             viewingQueue = authorQueue
                                             viewingStartIndex = startIdx
+                                            viewingSession += 1
                                         },
                                         onLongClick = { hideMenuStory = story },
                                     )
@@ -611,6 +617,7 @@ fun StoriesScreen(
                                         onClick = {
                                             viewingQueue = listOf(story)
                                             viewingStartIndex = 0
+                                            viewingSession += 1
                                         },
                                         onLongClick = { hideMenuStory = story },
                                     )
@@ -885,17 +892,19 @@ fun StoriesScreen(
 
     // Fullscreen Story Viewer matching Screenshots 2 & 3
     if (viewingQueue.isNotEmpty()) {
-        StoryViewerDialog(
-            queue = viewingQueue,
-            initialIndex = viewingStartIndex,
-            viewModel = viewModel,
-            liveProfiles = liveProfiles,
-            viewers = activeViewers,
-            onDismiss = {
-                viewingQueue = emptyList()
-                viewingStartIndex = 0
-            },
-        )
+        androidx.compose.runtime.key(viewingSession) {
+            StoryViewerDialog(
+                queue = viewingQueue,
+                initialIndex = viewingStartIndex,
+                viewModel = viewModel,
+                liveProfiles = liveProfiles,
+                viewers = activeViewers,
+                onDismiss = {
+                    viewingQueue = emptyList()
+                    viewingStartIndex = 0
+                },
+            )
+        }
     }
 }
 
@@ -1011,7 +1020,7 @@ private fun StatusListRow(
         StoryRainbowRing(
             size = 56.dp,
             strokeWidth = 2.6.dp,
-            active = !isSeen && !isHidden,
+            active = !isHidden,
             seen = isSeen || isHidden,
         ) {
             when (story.storyType) {

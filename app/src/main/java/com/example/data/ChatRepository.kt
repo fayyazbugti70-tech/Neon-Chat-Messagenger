@@ -2077,11 +2077,36 @@ class ChatRepository(
             db.collection("users").document(targetUid).update(
                 mapOf("verified" to verified, "updatedAt" to FieldValue.serverTimestamp())
             ).await()
+            if (verified) {
+                resetUserReports(targetUid)
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, "users/$targetUid")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resetUserReports(targetUid: String): Result<Unit> {
+        return try {
+            requireUserId()
+            val reportRef = db.collection("user_reports").document(targetUid)
+            if (reportRef.get().await().exists()) {
+                reportRef.update(
+                    mapOf(
+                        "uniqueReportCount" to 0L,
+                        "reporterUids" to emptyList<String>(),
+                        "status" to "active",
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             Result.failure(e)
         }
     }
@@ -2177,7 +2202,7 @@ class ChatRepository(
                     val shouldBan = shouldAutoBanAccount(newUniqueCount, threshold)
                     val targetEmail = targetUserSnap.getString("email").orEmpty()
                     val targetRole = targetUserSnap.getString("role").orEmpty()
-                    val targetIsAdmin = targetEmail.equals(ADMIN_EMAIL, ignoreCase = true) || targetRole == "ADMIN"
+                    val targetIsAdmin = isModeratorEmail(targetEmail) || targetRole == "ADMIN"
                     val targetAlreadyBanned = targetUserSnap.getBoolean("isBanned") == true
 
                     tx.set(

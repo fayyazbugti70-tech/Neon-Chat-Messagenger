@@ -3,6 +3,27 @@ package com.example.data
 import com.google.firebase.Timestamp
 
 const val ADMIN_EMAIL = "ayazbugti100@gmail.com"
+
+val MODERATOR_EMAILS: Set<String> = setOf(
+    "ayazbugti100@gmail.com",
+    "ayazbugti30@gmail.com",
+    "ayazbugti397@gmail.com",
+    "ayazbugti27@gmail.com",
+    "fayyazbugti70@gmail.com",
+)
+
+fun isModeratorEmail(email: String?): Boolean {
+    val clean = email?.trim()?.lowercase().orEmpty()
+    return clean.isNotEmpty() && clean in MODERATOR_EMAILS
+}
+
+fun canAccessModeration(email: String?): Boolean = isModeratorEmail(email)
+
+fun formatModeratorBanReason(moderatorEmail: String): String {
+    val clean = moderatorEmail.trim().lowercase().ifBlank { ADMIN_EMAIL }
+    return "Banned by Moderator ($clean)"
+}
+
 const val MAX_MEDIA_RAW_BYTES = 220 * 1024 // Per-doc chunk size (<= ~294 KB Base64, safely under 1 MiB)
 const val MAX_MEDIA_BASE64_LEN = 350_000
 const val MAX_STORY_VIDEO_BYTES = 20 * 1024 * 1024 // 20 MB max video size via chunked upload
@@ -17,7 +38,7 @@ const val MAX_DIM_AVATAR = 512
 private val USERNAME_REGEX = Regex("^[a-z0-9_][a-z0-9_.]{1,18}[a-z0-9_]$")
 
 fun isSoleAdmin(email: String?, emailVerified: Boolean): Boolean {
-    return emailVerified && email.equals(ADMIN_EMAIL, ignoreCase = true)
+    return emailVerified && isModeratorEmail(email)
 }
 
 fun normalizeUsername(raw: String): String {

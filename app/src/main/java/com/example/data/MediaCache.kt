@@ -95,18 +95,25 @@ object MediaCache {
         updatedAtMillis: Long,
         bytes: ByteArray,
     ): File? {
-        if (docPath.isBlank() || bytes.isEmpty()) return null
+        if (docPath.isBlank() || bytes.size <= 32) return null
         return try {
             val cacheKey = buildMediaCacheKey(docPath, mediaVersion, updatedAtMillis)
             val outFile = videoDiskFile(context, cacheKey)
-            val tmpFile = File(outFile.parentFile, "${outFile.name}.tmp")
-            tmpFile.writeBytes(bytes)
-            if (outFile.exists()) outFile.delete()
-            tmpFile.renameTo(outFile)
-            outFile
+            writeBytesAtomically(outFile, bytes)
         } catch (_: Exception) {
             null
         }
+    }
+
+    fun deleteVideoCache(
+        context: Context,
+        docPath: String,
+        mediaVersion: Long,
+        updatedAtMillis: Long,
+    ) {
+        if (docPath.isBlank()) return
+        runCatching { videoDiskFile(context, buildMediaCacheKey(docPath, mediaVersion, updatedAtMillis)).delete() }
+        runCatching { videoDiskFile(context, buildMediaCacheKey(docPath, mediaVersion, 0L)).delete() }
     }
 
     suspend fun loadVideoFile(
@@ -115,16 +122,18 @@ object MediaCache {
         docPath: String,
         mediaVersion: Long,
         updatedAtMillis: Long,
+        forceRefresh: Boolean = false,
     ): File? = withContext(Dispatchers.IO) {
         if (docPath.isBlank()) return@withContext null
         val cacheKey = buildMediaCacheKey(docPath, mediaVersion, updatedAtMillis)
         val outFile = videoDiskFile(context, cacheKey)
-        if (outFile.exists() && outFile.length() > 0L) return@withContext outFile
-
-        // Also check version-agnostic docPath cache written right after local upload
         val uploadFallbackFile = videoDiskFile(context, buildMediaCacheKey(docPath, mediaVersion, 0L))
-        if (uploadFallbackFile.exists() && uploadFallbackFile.length() > 0L) {
-            return@withContext uploadFallbackFile
+
+        if (forceRefresh) {
+            deleteVideoCache(context, docPath, mediaVersion, updatedAtMillis)
+        } else {
+            if (isUsableCachedVideo(outFile)) return@withContext outFile
+            if (isUsableCachedVideo(uploadFallbackFile)) return@withContext uploadFallbackFile
         }
 
         return@withContext try {
@@ -157,13 +166,30 @@ object MediaCache {
                 if (b64.isBlank()) return@withContext null
                 Base64.decode(b64, Base64.NO_WRAP)
             }
-            if (bytes.isEmpty()) return@withContext null
-            val tmpFile = File(outFile.parentFile, "${outFile.name}.tmp")
+            if (bytes.size <= 32) return@withContext null
+            writeBytesAtomically(outFile, bytes)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun isUsableCachedVideo(file: File): Boolean =
+        file.exists() && file.isFile && file.length() > 32L && file.canRead()
+
+    private fun writeBytesAtomically(outFile: File, bytes: ByteArray): File? {
+        val parent = outFile.parentFile ?: return null
+        if (!parent.exists()) parent.mkdirs()
+        val tmpFile = File(parent, "${outFile.name}.${System.nanoTime()}.tmp")
+        return try {
             tmpFile.writeBytes(bytes)
             if (outFile.exists()) outFile.delete()
-            tmpFile.renameTo(outFile)
-            outFile
+            if (!tmpFile.renameTo(outFile)) {
+                tmpFile.copyTo(outFile, overwrite = true)
+                tmpFile.delete()
+            }
+            if (isUsableCachedVideo(outFile)) outFile else null
         } catch (_: Exception) {
+            runCatching { tmpFile.delete() }
             null
         }
     }

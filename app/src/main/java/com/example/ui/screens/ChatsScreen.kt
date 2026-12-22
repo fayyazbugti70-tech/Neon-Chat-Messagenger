@@ -84,6 +84,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -111,14 +114,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.foundation.layout.widthIn
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.MainActivity
 import com.example.R
 import com.example.data.ChatThread
+import com.example.data.StoryItem
 import com.example.data.UiState
 import com.example.data.UserProfile
+import com.example.data.isStoryActive
 import com.example.data.isUserBlockedBy
 import com.example.ui.NeonChatViewModel
 import com.example.ui.components.BlueTickBadge
@@ -127,6 +131,7 @@ import com.example.ui.components.NeonBubbleLogo
 import com.example.ui.components.NeonChatHeaderWordmark
 import com.example.ui.components.NeonIcons
 import com.example.ui.components.OfflineStatusStrip
+import com.example.ui.components.StoryRainbowRing
 import com.example.ui.components.VersionedBannerCard
 import com.example.ui.components.VersionedRemoteImage
 import com.example.ui.theme.AvatarPalette
@@ -134,6 +139,7 @@ import com.example.ui.theme.DangerRed
 import com.example.ui.theme.OnlineGreen
 import com.example.ui.theme.PlusJakartaSans
 import com.google.firebase.Timestamp
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -169,7 +175,27 @@ fun ChatsScreen(
     val iBlockedUids by viewModel.iBlockedUids.collectAsStateWithLifecycle()
     val blockedByMap by viewModel.blockedByMap.collectAsStateWithLifecycle()
     val mutualBlockedUids by viewModel.mutualBlockedUids.collectAsStateWithLifecycle()
+    val storiesState by viewModel.storiesState.collectAsStateWithLifecycle()
+    val seenStoryIds by viewModel.seenStoryIds.collectAsStateWithLifecycle()
+    val activeStoryViewers by viewModel.activeStoryViewers.collectAsStateWithLifecycle()
     val myReadReceipts = (myProfileState as? UiState.Success)?.data?.readReceiptsEnabled != false
+
+    // Periodic ticker so expired 24h story rings disappear live across devices
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
+
+    val activeStoriesByAuthor = remember(storiesState, nowMillis, mutualBlockedUids) {
+        val list = (storiesState as? UiState.Success)?.data.orEmpty()
+        list
+            .filter { isStoryActive(it.expiresAt, nowMillis) && it.authorId !in mutualBlockedUids }
+            .groupBy { it.authorId }
+            .mapValues { (_, items) -> items.sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE } }
+    }
 
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.4f
     val searchPillBg = if (isDark) MaterialTheme.colorScheme.surfaceVariant else Color(0xFFF1F5FB)
@@ -186,7 +212,22 @@ fun ChatsScreen(
     var popupStatusIsError by remember { mutableStateOf(false) }
     var selectedChatIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var contactPreviewProfile by remember { mutableStateOf<UserProfile?>(null) }
+    var viewingStoryQueue by remember { mutableStateOf<List<StoryItem>>(emptyList()) }
+    var viewingStoryStartIndex by remember { mutableIntStateOf(0) }
+    var viewingStorySession by remember { mutableIntStateOf(0) }
     var quickPhotoUri by remember { mutableStateOf<Uri?>(null) }
+
+    val openAvatarStoryOrProfile: (UserProfile) -> Unit = { target ->
+        val userStories = activeStoriesByAuthor[target.resolvedUid].orEmpty()
+        if (userStories.isNotEmpty()) {
+            val firstUnseen = userStories.indexOfFirst { it.id !in seenStoryIds }.coerceAtLeast(0)
+            viewingStoryQueue = userStories
+            viewingStoryStartIndex = firstUnseen
+            viewingStorySession += 1
+        } else {
+            contactPreviewProfile = target
+        }
+    }
 
     val quickPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -699,9 +740,14 @@ fun ChatsScreen(
                                     ) {
                                         items(directoryUsers, key = { "live_${it.resolvedUid}" }) { user ->
                                             val label = user.displayName.ifBlank { "@${user.username}" }
+                                            val userStories = activeStoriesByAuthor[user.resolvedUid].orEmpty()
+                                            val hasActiveStory = userStories.isNotEmpty()
+                                            val allStoriesSeen = hasActiveStory && userStories.all { it.id in seenStoryIds }
+                                            val canShowOnline = !isUserBlockedBy(viewModel.currentUserId, user.resolvedUid, blockedByMap) &&
+                                                user.isOnlineVisibleTo(viewModel.currentUserId, viewModel.isAdmin)
                                             Column(
                                                 modifier = Modifier
-                                                    .width(68.dp)
+                                                    .width(72.dp)
                                                     .clip(RoundedCornerShape(14.dp))
                                                     .clickable {
                                                         viewModel.startChatWith(user.resolvedUid) { chatId ->
@@ -712,15 +758,56 @@ fun ChatsScreen(
                                                     .testTag("live_user_${user.resolvedUid}"),
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                             ) {
-                                                LiveUserAvatar(
-                                                    db = viewModel.repository.db,
-                                                    profile = user,
-                                                    fallbackName = label,
-                                                    size = 50.dp,
-                                                    showOnlineDot = !isUserBlockedBy(viewModel.currentUserId, user.resolvedUid, blockedByMap),
-                                                    viewerUid = viewModel.currentUserId,
-                                                    isAdminViewer = viewModel.isAdmin,
-                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(58.dp)
+                                                        .clip(CircleShape)
+                                                        .clickable { openAvatarStoryOrProfile(user) }
+                                                        .testTag("live_user_avatar_${user.resolvedUid}"),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    if (hasActiveStory) {
+                                                        StoryRainbowRing(
+                                                            size = 58.dp,
+                                                            strokeWidth = 2.6.dp,
+                                                            active = true,
+                                                            seen = allStoriesSeen,
+                                                        ) {
+                                                            LiveUserAvatar(
+                                                                db = viewModel.repository.db,
+                                                                profile = user,
+                                                                fallbackName = label,
+                                                                size = 46.dp,
+                                                                showOnlineDot = false,
+                                                                viewerUid = viewModel.currentUserId,
+                                                                isAdminViewer = viewModel.isAdmin,
+                                                            )
+                                                        }
+                                                        if (canShowOnline) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .align(Alignment.BottomEnd)
+                                                                    .padding(2.dp)
+                                                                    .size(13.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(MaterialTheme.colorScheme.surface)
+                                                                    .padding(2.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(OnlineGreen),
+                                                            )
+                                                        }
+                                                    } else {
+                                                        LiveUserAvatar(
+                                                            db = viewModel.repository.db,
+                                                            profile = user,
+                                                            fallbackName = label,
+                                                            size = 50.dp,
+                                                            showOnlineDot = canShowOnline,
+                                                            viewerUid = viewModel.currentUserId,
+                                                            isAdminViewer = viewModel.isAdmin,
+                                                        )
+                                                    }
+                                                }
                                                 Spacer(Modifier.height(4.dp))
                                                 Text(
                                                     text = label,
@@ -759,12 +846,18 @@ fun ChatsScreen(
                                 )
                             }
                             items(matchingUsers, key = { "u_${it.resolvedUid}" }) { user ->
+                                val userStories = activeStoriesByAuthor[user.resolvedUid].orEmpty()
+                                val hasActiveStory = userStories.isNotEmpty()
+                                val allStoriesSeen = hasActiveStory && userStories.all { it.id in seenStoryIds }
                                 UserDirectoryRow(
                                     db = viewModel.repository.db,
                                     user = user,
                                     viewerUid = viewModel.currentUserId,
                                     isAdminViewer = viewModel.isAdmin,
                                     showOnlineDot = !isUserBlockedBy(viewModel.currentUserId, user.resolvedUid, blockedByMap),
+                                    hasActiveStory = hasActiveStory,
+                                    allStoriesSeen = allStoriesSeen,
+                                    onAvatarClick = { openAvatarStoryOrProfile(user) },
                                 ) {
                                     viewModel.startChatWith(user.resolvedUid) { chatId ->
                                         selectedFilter = ChatFilter.ALL
@@ -840,6 +933,9 @@ fun ChatsScreen(
                                         val isBlockedByPartner = isUserBlockedBy(viewModel.currentUserId, partnerUid, blockedByMap)
                                         val iBlockedPartner = partnerUid in iBlockedUids
                                         val isBlocked = isBlockedByPartner || iBlockedPartner
+                                        val partnerStories = activeStoriesByAuthor[partnerUid].orEmpty()
+                                        val hasActiveStory = !isBlocked && partnerStories.isNotEmpty()
+                                        val allStoriesSeen = hasActiveStory && partnerStories.all { it.id in seenStoryIds }
                                         ChatThreadRow(
                                             db = viewModel.repository.db,
                                             thread = thread,
@@ -850,6 +946,8 @@ fun ChatsScreen(
                                             isBlocked = isBlocked,
                                             isBlockedByPartner = isBlockedByPartner,
                                             iBlockedPartner = iBlockedPartner,
+                                            hasActiveStory = hasActiveStory,
+                                            allStoriesSeen = allStoriesSeen,
                                             isSelected = thread.id in selectedChatIds,
                                             isPinned = thread.id in prefs.pinnedChatIds,
                                             isMuted = thread.id in prefs.mutedChatIds,
@@ -873,7 +971,7 @@ fun ChatsScreen(
                                                 if (inSelectionMode) {
                                                     selectedChatIds = if (thread.id in selectedChatIds) selectedChatIds - thread.id else selectedChatIds + thread.id
                                                 } else if (partner != null) {
-                                                    contactPreviewProfile = partner
+                                                    openAvatarStoryOrProfile(partner)
                                                 }
                                             },
                                         )
@@ -1467,6 +1565,22 @@ fun ChatsScreen(
         }
     }
 
+    if (viewingStoryQueue.isNotEmpty()) {
+        key(viewingStorySession) {
+            StoryViewerDialog(
+                queue = viewingStoryQueue,
+                initialIndex = viewingStoryStartIndex,
+                viewModel = viewModel,
+                liveProfiles = liveProfiles,
+                viewers = activeStoryViewers,
+                onDismiss = {
+                    viewingStoryQueue = emptyList()
+                    viewingStoryStartIndex = 0
+                },
+            )
+        }
+    }
+
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1481,6 +1595,8 @@ private fun ChatThreadRow(
     isBlocked: Boolean,
     isBlockedByPartner: Boolean = false,
     iBlockedPartner: Boolean = false,
+    hasActiveStory: Boolean = false,
+    allStoriesSeen: Boolean = false,
     isSelected: Boolean,
     isPinned: Boolean,
     isMuted: Boolean,
@@ -1503,6 +1619,7 @@ private fun ChatThreadRow(
         isSelected && isDark -> Color(0xFF0E3D31)
         else -> Color.Transparent
     }
+    val canShowOnlineDot = !isSelected && !isBlocked && partner?.isOnlineVisibleTo(myUid) == true
 
     Row(
         modifier = Modifier
@@ -1515,20 +1632,53 @@ private fun ChatThreadRow(
     ) {
         Box(
             modifier = Modifier
-                .size(54.dp)
+                .size(58.dp)
                 .clip(CircleShape)
                 .clickable(onClick = onAvatarClick)
                 .testTag("chat_avatar_${thread.id}"),
+            contentAlignment = Alignment.Center,
         ) {
-            LiveUserAvatar(
-                db = db,
-                profile = partner,
-                fallbackName = partnerName,
-                size = 54.dp,
-                showOnlineDot = !isSelected && !isBlocked,
-                viewerUid = myUid,
-                isMutualBlocked = iBlockedPartner,
-            )
+            if (hasActiveStory) {
+                StoryRainbowRing(
+                    size = 58.dp,
+                    strokeWidth = 2.6.dp,
+                    active = true,
+                    seen = allStoriesSeen,
+                ) {
+                    LiveUserAvatar(
+                        db = db,
+                        profile = partner,
+                        fallbackName = partnerName,
+                        size = 46.dp,
+                        showOnlineDot = false,
+                        viewerUid = myUid,
+                        isMutualBlocked = iBlockedPartner,
+                    )
+                }
+                if (canShowOnlineDot) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(2.dp)
+                            .size(13.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(2.dp)
+                            .clip(CircleShape)
+                            .background(OnlineGreen),
+                    )
+                }
+            } else {
+                LiveUserAvatar(
+                    db = db,
+                    profile = partner,
+                    fallbackName = partnerName,
+                    size = 54.dp,
+                    showOnlineDot = canShowOnlineDot,
+                    viewerUid = myUid,
+                    isMutualBlocked = iBlockedPartner,
+                )
+            }
             if (isSelected) {
                 Box(
                     modifier = Modifier
@@ -1755,8 +1905,12 @@ private fun UserDirectoryRow(
     viewerUid: String,
     isAdminViewer: Boolean,
     showOnlineDot: Boolean = true,
+    hasActiveStory: Boolean = false,
+    allStoriesSeen: Boolean = false,
+    onAvatarClick: () -> Unit = {},
     onClick: () -> Unit,
 ) {
+    val canShowOnline = showOnlineDot && user.isOnlineVisibleTo(viewerUid, isAdminViewer)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1765,15 +1919,56 @@ private fun UserDirectoryRow(
             .testTag("user_dir_${user.resolvedUid}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        LiveUserAvatar(
-            db = db,
-            profile = user,
-            fallbackName = user.displayName,
-            size = 44.dp,
-            showOnlineDot = showOnlineDot,
-            viewerUid = viewerUid,
-            isAdminViewer = isAdminViewer,
-        )
+        Box(
+            modifier = Modifier
+                .size(52.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onAvatarClick)
+                .testTag("user_dir_avatar_${user.resolvedUid}"),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (hasActiveStory) {
+                StoryRainbowRing(
+                    size = 52.dp,
+                    strokeWidth = 2.4.dp,
+                    active = true,
+                    seen = allStoriesSeen,
+                ) {
+                    LiveUserAvatar(
+                        db = db,
+                        profile = user,
+                        fallbackName = user.displayName,
+                        size = 41.dp,
+                        showOnlineDot = false,
+                        viewerUid = viewerUid,
+                        isAdminViewer = isAdminViewer,
+                    )
+                }
+                if (canShowOnline) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(2.dp)
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(2.dp)
+                            .clip(CircleShape)
+                            .background(OnlineGreen),
+                    )
+                }
+            } else {
+                LiveUserAvatar(
+                    db = db,
+                    profile = user,
+                    fallbackName = user.displayName,
+                    size = 44.dp,
+                    showOnlineDot = canShowOnline,
+                    viewerUid = viewerUid,
+                    isAdminViewer = isAdminViewer,
+                )
+            }
+        }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

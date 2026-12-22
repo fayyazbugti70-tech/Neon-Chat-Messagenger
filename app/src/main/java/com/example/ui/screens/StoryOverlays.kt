@@ -59,10 +59,13 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.RadioButtonChecked
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -80,6 +83,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -120,6 +124,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 
 private val StorySendGreen = Color(0xFF22C55E)
 private val StoryChipDarkBg = Color(0xFF14261D)
@@ -552,36 +557,55 @@ fun StoryViewerDialog(
     var burstEmoji by remember { mutableStateOf<String?>(null) }
     var durationMs by remember(story.id) { mutableIntStateOf(6000) }
     var videoError by remember(story.id) { mutableStateOf(false) }
+    var videoPrepared by remember(story.id) { mutableStateOf(false) }
+    var videoRetryAttempt by remember(story.id) { mutableIntStateOf(0) }
+    var playerSession by remember(story.id) { mutableIntStateOf(0) }
 
-    // Video playback file cache for Spark-plan Base64 videos
+    // Video playback file cache for Spark-plan Base64 videos (retries once on corrupt cache)
     val context = LocalContext.current
     var localVideoFile by remember(story.id) { mutableStateOf<File?>(null) }
-    LaunchedEffect(story.id, story.storyType, story.mediaDocPath) {
+    var videoLoadFailed by remember(story.id) { mutableStateOf(false) }
+    val storyUpdatedMillis = story.createdAt?.toDate()?.time ?: 0L
+    LaunchedEffect(story.id, story.storyType, story.mediaDocPath, videoRetryAttempt, playerSession) {
         if (story.storyType == "VIDEO" && story.imageUrl.isBlank() && story.mediaDocPath.isNotBlank()) {
-            localVideoFile = MediaCache.loadVideoFile(
-                context = context,
-                db = viewModel.repository.db,
-                docPath = story.mediaDocPath,
-                mediaVersion = story.mediaVersion,
-                updatedAtMillis = story.createdAt?.toDate()?.time ?: 0L,
-            )
+            val needFetch = videoRetryAttempt > 0 || localVideoFile == null || localVideoFile?.exists() != true
+            if (needFetch) {
+                videoLoadFailed = false
+                val loaded = MediaCache.loadVideoFile(
+                    context = context,
+                    db = viewModel.repository.db,
+                    docPath = story.mediaDocPath,
+                    mediaVersion = story.mediaVersion,
+                    updatedAtMillis = storyUpdatedMillis,
+                    forceRefresh = videoRetryAttempt > 0,
+                )
+                localVideoFile = loaded
+                if (loaded == null) {
+                    videoLoadFailed = true
+                    videoError = true
+                }
+            }
         }
     }
 
-    // Progress bar animation honoring pause/resume & bottom sheet
-    val progress = remember(story.id) { Animatable(0f) }
+    // Progress bar animation honoring pause/resume, bottom sheet, and video buffering
+    val progress = remember(story.id, playerSession) { Animatable(0f) }
+    val isVideoWaiting = story.storyType == "VIDEO" && (!videoPrepared || videoError)
     val effectivePaused = isPaused || showViewsSheet || showMenu || replyText.isNotEmpty()
-    LaunchedEffect(story.id, effectivePaused, durationMs) {
-        if (!effectivePaused) {
+    LaunchedEffect(story.id, playerSession, effectivePaused, durationMs, isVideoWaiting) {
+        if (!effectivePaused && !isVideoWaiting) {
             val remainingMs = ((1f - progress.value) * durationMs).toInt().coerceAtLeast(100)
             progress.animateTo(
                 targetValue = 1f,
                 animationSpec = tween(durationMillis = remainingMs, easing = LinearEasing),
             )
-            if (currentIndex + 1 < queue.size) {
-                currentIndex += 1
-            } else {
-                onDismiss()
+            // For video stories let MediaPlayer.onCompleted drive advance/dismiss to avoid cutting playback early
+            if (story.storyType != "VIDEO") {
+                if (currentIndex + 1 < queue.size) {
+                    currentIndex += 1
+                } else {
+                    onDismiss()
+                }
             }
         }
     }
@@ -669,37 +693,91 @@ fun StoryViewerDialog(
                     "VIDEO" -> {
                         val videoSourceUri: Uri? = when {
                             story.imageUrl.isNotBlank() -> Uri.parse(story.imageUrl)
-                            localVideoFile != null -> Uri.fromFile(localVideoFile)
+                            localVideoFile != null && localVideoFile?.exists() == true -> Uri.fromFile(localVideoFile)
                             else -> null
                         }
-                        if (videoError) {
-                            Text(
-                                text = "Unable to play this video story.",
-                                color = Color.White,
-                                style = MaterialTheme.typography.bodyMedium,
-                                textAlign = TextAlign.Center,
+                        if (videoError || videoLoadFailed) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier.padding(24.dp),
-                            )
+                            ) {
+                                Text(
+                                    text = "Unable to play this video story.",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Button(
+                                    onClick = {
+                                        if (story.imageUrl.isBlank() && story.mediaDocPath.isNotBlank()) {
+                                            MediaCache.deleteVideoCache(
+                                                context = context,
+                                                docPath = story.mediaDocPath,
+                                                mediaVersion = story.mediaVersion,
+                                                updatedAtMillis = storyUpdatedMillis,
+                                            )
+                                        }
+                                        localVideoFile = null
+                                        videoLoadFailed = false
+                                        videoError = false
+                                        videoPrepared = false
+                                        videoRetryAttempt += 1
+                                        playerSession += 1
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color.White.copy(alpha = 0.18f),
+                                        contentColor = Color.White,
+                                    ),
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier.testTag("story_video_retry_button"),
+                                ) {
+                                    Icon(Icons.Filled.Replay, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Retry")
+                                }
+                            }
                         } else if (videoSourceUri != null) {
-                            NeonTextureVideoPlayer(
-                                videoUri = videoSourceUri,
-                                cropContain = story.cropContain,
-                                isLooping = false,
-                                isPaused = effectivePaused,
-                                isMuted = isMuted,
-                                onDurationReady = { realMs ->
-                                    durationMs = realMs.coerceIn(2000, 60000)
-                                },
-                                onError = {
-                                    videoError = true
-                                },
-                                onCompleted = {
-                                    if (currentIndex + 1 < queue.size) currentIndex += 1 else onDismiss()
-                                },
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer { rotationZ = story.rotationDeg.toFloat() },
-                            )
+                            key(story.id, videoSourceUri.toString(), playerSession) {
+                                NeonTextureVideoPlayer(
+                                    videoUri = videoSourceUri,
+                                    cropContain = story.cropContain,
+                                    isLooping = false,
+                                    isPaused = effectivePaused,
+                                    isMuted = isMuted,
+                                    onPrepared = {
+                                        videoError = false
+                                        videoPrepared = true
+                                    },
+                                    onDurationReady = { realMs ->
+                                        durationMs = realMs.coerceIn(2000, 60000)
+                                    },
+                                    onError = {
+                                        if (videoRetryAttempt == 0 && story.imageUrl.isBlank() && story.mediaDocPath.isNotBlank()) {
+                                            // Delete potentially corrupted cached file and retry once from Firestore
+                                            MediaCache.deleteVideoCache(
+                                                context = context,
+                                                docPath = story.mediaDocPath,
+                                                mediaVersion = story.mediaVersion,
+                                                updatedAtMillis = storyUpdatedMillis,
+                                            )
+                                            localVideoFile = null
+                                            videoPrepared = false
+                                            videoRetryAttempt = 1
+                                            playerSession += 1
+                                        } else {
+                                            videoPrepared = false
+                                            videoError = true
+                                        }
+                                    },
+                                    onCompleted = {
+                                        if (currentIndex + 1 < queue.size) currentIndex += 1 else onDismiss()
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer { rotationZ = story.rotationDeg.toFloat() },
+                                )
+                            }
                         } else {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -849,6 +927,21 @@ fun StoryViewerDialog(
                         )
                     }
                     if (story.storyType == "VIDEO") {
+                        IconButton(
+                            onClick = {
+                                videoError = false
+                                videoLoadFailed = false
+                                videoPrepared = false
+                                playerSession += 1
+                            },
+                            modifier = Modifier.testTag("story_viewer_replay_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Replay,
+                                contentDescription = "Replay story video",
+                                tint = Color.White,
+                            )
+                        }
                         IconButton(
                             onClick = { isMuted = !isMuted },
                             modifier = Modifier.testTag("story_viewer_mute_toggle"),
@@ -1262,6 +1355,7 @@ private fun NeonTextureVideoPlayer(
     isPaused: Boolean,
     isMuted: Boolean,
     modifier: Modifier = Modifier,
+    onPrepared: () -> Unit = {},
     onDurationReady: (Int) -> Unit = {},
     onError: () -> Unit = {},
     onCompleted: () -> Unit = {},
@@ -1270,6 +1364,8 @@ private fun NeonTextureVideoPlayer(
     val currentCropContain by androidx.compose.runtime.rememberUpdatedState(cropContain)
     val currentIsPaused by androidx.compose.runtime.rememberUpdatedState(isPaused)
     val currentIsMuted by androidx.compose.runtime.rememberUpdatedState(isMuted)
+    val currentIsLooping by androidx.compose.runtime.rememberUpdatedState(isLooping)
+    val currentOnPrepared by androidx.compose.runtime.rememberUpdatedState(onPrepared)
     val currentOnDurationReady by androidx.compose.runtime.rememberUpdatedState(onDurationReady)
     val currentOnError by androidx.compose.runtime.rememberUpdatedState(onError)
     val currentOnCompleted by androidx.compose.runtime.rememberUpdatedState(onCompleted)
@@ -1277,20 +1373,50 @@ private fun NeonTextureVideoPlayer(
     var thumbnail by remember(videoUri) { mutableStateOf<Bitmap?>(null) }
     var firstFrameRendered by remember(videoUri) { mutableStateOf(false) }
     var playerRef by remember(videoUri) { mutableStateOf<MediaPlayer?>(null) }
+    var isPrepared by remember(videoUri) { mutableStateOf(false) }
+    var isReleased by remember(videoUri) { mutableStateOf(false) }
     var surfaceRef by remember(videoUri) { mutableStateOf<Surface?>(null) }
     var videoW by remember(videoUri) { mutableIntStateOf(0) }
     var videoH by remember(videoUri) { mutableIntStateOf(0) }
     var textureRef by remember(videoUri) { mutableStateOf<TextureView?>(null) }
+
+    fun releasePlayerSafely() {
+        isReleased = true
+        isPrepared = false
+        val mp = playerRef
+        playerRef = null
+        if (mp != null) {
+            runCatching { mp.setOnPreparedListener(null) }
+            runCatching { mp.setOnCompletionListener(null) }
+            runCatching { mp.setOnErrorListener(null) }
+            runCatching { mp.setOnInfoListener(null) }
+            runCatching { mp.setOnVideoSizeChangedListener(null) }
+            runCatching { if (mp.isPlaying) mp.stop() }
+            runCatching { mp.reset() }
+            runCatching { mp.release() }
+        }
+        val surf = surfaceRef
+        surfaceRef = null
+        if (surf != null) {
+            runCatching { surf.release() }
+        }
+    }
 
     LaunchedEffect(videoUri) {
         firstFrameRendered = false
         thumbnail = withContext(Dispatchers.IO) {
             val retriever = MediaMetadataRetriever()
             try {
-                if (videoUri.scheme == "http" || videoUri.scheme == "https") {
-                    retriever.setDataSource(videoUri.toString(), emptyMap())
-                } else {
-                    retriever.setDataSource(context, videoUri)
+                when {
+                    videoUri.scheme == "http" || videoUri.scheme == "https" -> {
+                        retriever.setDataSource(videoUri.toString(), emptyMap())
+                    }
+                    videoUri.scheme == "file" && !videoUri.path.isNullOrBlank() -> {
+                        FileInputStream(File(videoUri.path!!)).use { fis ->
+                            retriever.setDataSource(fis.fd)
+                        }
+                    }
+                    else -> retriever.setDataSource(context, videoUri)
                 }
                 retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             } catch (_: Exception) {
@@ -1337,12 +1463,14 @@ private fun NeonTextureVideoPlayer(
         }
     }
 
-    LaunchedEffect(isMuted, playerRef) {
+    LaunchedEffect(isMuted, playerRef, isPrepared, isReleased) {
+        if (isReleased || !isPrepared) return@LaunchedEffect
         val vol = if (isMuted) 0f else 1f
         runCatching { playerRef?.setVolume(vol, vol) }
     }
 
-    LaunchedEffect(isPaused, playerRef) {
+    LaunchedEffect(isPaused, playerRef, isPrepared, isReleased) {
+        if (isReleased || !isPrepared) return@LaunchedEffect
         val mp = playerRef ?: return@LaunchedEffect
         runCatching {
             if (isPaused && mp.isPlaying) mp.pause()
@@ -1352,12 +1480,7 @@ private fun NeonTextureVideoPlayer(
 
     DisposableEffect(videoUri) {
         onDispose {
-            runCatching { playerRef?.stop() }
-            runCatching { playerRef?.reset() }
-            runCatching { playerRef?.release() }
-            playerRef = null
-            runCatching { surfaceRef?.release() }
-            surfaceRef = null
+            releasePlayerSafely()
             textureRef = null
         }
     }
@@ -1372,6 +1495,11 @@ private fun NeonTextureVideoPlayer(
                     isOpaque = false
                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                         override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                            // Ensure any previous session is cleanly released before creating a new player
+                            releasePlayerSafely()
+                            isReleased = false
+                            isPrepared = false
+                            firstFrameRendered = false
                             textureRef = this@apply
                             val surf = Surface(st)
                             surfaceRef = surf
@@ -1385,42 +1513,68 @@ private fun NeonTextureVideoPlayer(
                                         .build()
                                 )
                                 mp.setSurface(surf)
-                                if (videoUri.scheme == "http" || videoUri.scheme == "https") {
-                                    mp.setDataSource(videoUri.toString())
-                                } else {
-                                    mp.setDataSource(ctx, videoUri)
+                                when {
+                                    videoUri.scheme == "http" || videoUri.scheme == "https" -> {
+                                        mp.setDataSource(videoUri.toString())
+                                    }
+                                    videoUri.scheme == "file" && !videoUri.path.isNullOrBlank() -> {
+                                        val localFile = File(videoUri.path!!)
+                                        if (!localFile.exists() || localFile.length() <= 32L) {
+                                            throw IllegalStateException("Cached video file missing or empty")
+                                        }
+                                        FileInputStream(localFile).use { fis ->
+                                            mp.setDataSource(fis.fd)
+                                        }
+                                    }
+                                    else -> mp.setDataSource(ctx, videoUri)
                                 }
-                                mp.isLooping = isLooping
-                                mp.setOnVideoSizeChangedListener { _, w, h ->
+                                mp.isLooping = currentIsLooping
+                                mp.setOnVideoSizeChangedListener { active, w, h ->
+                                    if (isReleased || active !== playerRef) return@setOnVideoSizeChangedListener
                                     if (w > 0 && h > 0) {
                                         videoW = w
                                         videoH = h
                                         applyTransform(this@apply, w, h, currentCropContain)
                                     }
                                 }
-                                mp.setOnInfoListener { _, what, _ ->
+                                mp.setOnInfoListener { active, what, _ ->
+                                    if (isReleased || active !== playerRef) return@setOnInfoListener false
                                     if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
                                         firstFrameRendered = true
                                     }
                                     false
                                 }
                                 mp.setOnPreparedListener { prepared ->
+                                    if (isReleased || prepared !== playerRef) return@setOnPreparedListener
+                                    isPrepared = true
                                     videoW = prepared.videoWidth
                                     videoH = prepared.videoHeight
                                     applyTransform(this@apply, videoW, videoH, currentCropContain)
                                     val vol = if (currentIsMuted) 0f else 1f
-                                    prepared.setVolume(vol, vol)
+                                    runCatching { prepared.setVolume(vol, vol) }
+                                    runCatching { prepared.seekTo(0) }
                                     if (prepared.duration > 0) currentOnDurationReady(prepared.duration)
-                                    if (!currentIsPaused) prepared.start()
+                                    currentOnPrepared()
+                                    if (!currentIsPaused) {
+                                        runCatching { prepared.start() }
+                                    }
                                 }
-                                mp.setOnCompletionListener { currentOnCompleted() }
-                                mp.setOnErrorListener { _, _, _ ->
+                                mp.setOnCompletionListener { active ->
+                                    if (isReleased || active !== playerRef) return@setOnCompletionListener
+                                    if (!currentIsLooping) currentOnCompleted()
+                                }
+                                mp.setOnErrorListener { active, _, _ ->
+                                    if (isReleased || active !== playerRef) return@setOnErrorListener true
+                                    isPrepared = false
                                     currentOnError()
                                     true
                                 }
                                 mp.prepareAsync()
                             } catch (_: Exception) {
-                                currentOnError()
+                                if (!isReleased && mp === playerRef) {
+                                    releasePlayerSafely()
+                                    currentOnError()
+                                }
                             }
                         }
 
@@ -1429,12 +1583,7 @@ private fun NeonTextureVideoPlayer(
                         }
 
                         override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                            runCatching { playerRef?.stop() }
-                            runCatching { playerRef?.reset() }
-                            runCatching { playerRef?.release() }
-                            playerRef = null
-                            runCatching { surfaceRef?.release() }
-                            surfaceRef = null
+                            releasePlayerSafely()
                             return true
                         }
 

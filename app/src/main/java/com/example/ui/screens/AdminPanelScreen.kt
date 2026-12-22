@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.ADMIN_EMAIL
+import com.example.data.isModeratorEmail
 import com.example.data.AdminReport
 import com.example.data.ConnectionState
 import com.example.data.UiState
@@ -141,6 +142,7 @@ fun AdminPanelScreen(
     var isLookingUpUsername by remember { mutableStateOf(false) }
     var lookupFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var selectedUserForAction by remember { mutableStateOf<UserProfile?>(null) }
+    var selectedReportForAction by remember { mutableStateOf<AdminReport?>(null) }
     var showResolvedReports by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -149,12 +151,12 @@ fun AdminPanelScreen(
         }
     }
 
-    // Hide the admin's own account and Gmail from the moderation user list
+    // Hide all whitelisted moderator Gmail accounts from the moderation user list
     val allUsers = remember(liveProfiles, viewModel.currentUserId) {
         liveProfiles.values
             .filter { user ->
                 user.resolvedUid != viewModel.currentUserId &&
-                    !user.email.equals(ADMIN_EMAIL, ignoreCase = true)
+                    !isModeratorEmail(user.email)
             }
             .sortedWith(
                 compareByDescending<UserProfile> { it.isBanned }
@@ -398,6 +400,8 @@ fun AdminPanelScreen(
                     showResolved = showResolvedReports,
                     onToggleShowResolved = { showResolvedReports = !showResolvedReports },
                     liveProfiles = liveProfiles,
+                    reportSummaries = userReportSummaries,
+                    onReviewReport = { selectedReportForAction = it },
                     onManageUser = { selectedUserForAction = it },
                 )
             }
@@ -643,6 +647,96 @@ fun AdminPanelScreen(
                         ),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) {
+                        Text("Ignore", fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            confirmButton = {},
+        )
+    }
+
+    // Incoming Report Moderation Popup: Ignore | Ban | Blue Tick
+    selectedReportForAction?.let { rep ->
+        val targetUser = rep.targetUid.takeIf { it.isNotBlank() }?.let { liveProfiles[it] }
+        val targetAudit = rep.targetUid.takeIf { it.isNotBlank() }?.let { userReportSummaries[it] }
+        val targetLabel = targetUser?.displayName?.ifBlank { "@${targetUser.username}" }
+            ?: rep.targetUid.takeIf { it.isNotBlank() }?.let { "User (${it.take(8)})" }
+            ?: "Reported Account"
+        AlertDialog(
+            onDismissRequest = { selectedReportForAction = null },
+            shape = RoundedCornerShape(18.dp),
+            containerColor = if (isDark) MaterialTheme.colorScheme.surfaceContainer else Color.White,
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = rep.subject.ifBlank { "Moderation Report" },
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    )
+                    Text(
+                        text = targetLabel + if (targetAudit != null) {
+                            " • Reports: ${targetAudit.uniqueReportCount}/${targetAudit.autoBanThreshold}"
+                        } else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = rep.details,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (rep.targetUid.isNotBlank() && !isModeratorEmail(targetUser?.email)) {
+                        Button(
+                            onClick = {
+                                viewModel.handleReportAction(rep, "Ban") {
+                                    selectedReportForAction = null
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFFEE2E2),
+                                contentColor = Color(0xFFB91C1C),
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("report_popup_ban"),
+                        ) {
+                            Icon(Icons.Filled.Block, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Ban", fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = {
+                                viewModel.handleReportAction(rep, "Blue Tick") {
+                                    selectedReportForAction = null
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SkyBadgeBg,
+                                contentColor = SkyBadgeFg,
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("report_popup_blue_tick"),
+                        ) {
+                            BlueTickBadge(size = 16.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Blue Tick", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            viewModel.handleReportAction(rep, "Ignore") {
+                                selectedReportForAction = null
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFFF1F5F9),
+                            contentColor = Color(0xFF334155),
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("report_popup_ignore"),
                     ) {
                         Text("Ignore", fontWeight = FontWeight.Bold)
                     }
@@ -1063,6 +1157,8 @@ private fun AdminPendingTab(
     showResolved: Boolean,
     onToggleShowResolved: () -> Unit,
     liveProfiles: Map<String, UserProfile>,
+    reportSummaries: Map<String, com.example.data.UserReportSummary> = emptyMap(),
+    onReviewReport: (AdminReport) -> Unit = {},
     onManageUser: (UserProfile) -> Unit,
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.4f
@@ -1104,12 +1200,16 @@ private fun AdminPendingTab(
         } else {
             items(reports, key = { it.id }) { rep ->
                 val targetUser = rep.targetUid.takeIf { it.isNotBlank() }?.let { liveProfiles[it] }
+                val targetAudit = rep.targetUid.takeIf { it.isNotBlank() }?.let { reportSummaries[it] }
                 val reporterUser = liveProfiles[rep.reporterUid]
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = cardBg,
                     border = BorderStroke(1.dp, borderColor),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onReviewReport(rep) }
+                        .testTag("admin_report_card_${rep.id}"),
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -1126,6 +1226,15 @@ private fun AdminPendingTab(
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                            if (targetAudit != null && targetAudit.uniqueReportCount > 0L) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Reports: ${targetAudit.uniqueReportCount}/${targetAudit.autoBanThreshold}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = DangerRed,
+                                    fontWeight = FontWeight.Bold,
                                 )
                             }
                             Spacer(modifier = Modifier.weight(1f))
@@ -1153,7 +1262,11 @@ private fun AdminPendingTab(
                             horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (targetUser != null && !targetUser.email.equals(ADMIN_EMAIL, ignoreCase = true)) {
+                            if (!rep.resolved && rep.category.equals("REPORT", ignoreCase = true) && !isModeratorEmail(targetUser?.email)) {
+                                TextButton(onClick = { onReviewReport(rep) }) {
+                                    Text("Review Actions", color = DangerRed, fontWeight = FontWeight.Bold)
+                                }
+                            } else if (targetUser != null && !isModeratorEmail(targetUser.email)) {
                                 TextButton(onClick = { onManageUser(targetUser) }) {
                                     Text("Manage User", color = DangerRed, fontWeight = FontWeight.SemiBold)
                                 }

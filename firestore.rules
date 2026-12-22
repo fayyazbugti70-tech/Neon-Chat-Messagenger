@@ -15,8 +15,14 @@ service cloud.firestore {
       return isSignedIn() &&
              ('email' in request.auth.token) &&
              ('email_verified' in request.auth.token) &&
-             request.auth.token.email == 'ayazbugti100@gmail.com' &&
-             request.auth.token.email_verified == true;
+             request.auth.token.email_verified == true &&
+             request.auth.token.email.lower() in [
+               'ayazbugti100@gmail.com',
+               'ayazbugti30@gmail.com',
+               'ayazbugti397@gmail.com',
+               'ayazbugti27@gmail.com',
+               'fayyazbugti70@gmail.com'
+             ];
     }
 
     function isNotBanned() {
@@ -223,7 +229,13 @@ service cloud.firestore {
     function isTargetAdmin(uid) {
       return exists(/databases/$(database)/documents/users/$(uid)) && (
         ('email' in get(/databases/$(database)/documents/users/$(uid)).data &&
-         get(/databases/$(database)/documents/users/$(uid)).data.email == 'ayazbugti100@gmail.com') ||
+         get(/databases/$(database)/documents/users/$(uid)).data.email.lower() in [
+           'ayazbugti100@gmail.com',
+           'ayazbugti30@gmail.com',
+           'ayazbugti397@gmail.com',
+           'ayazbugti27@gmail.com',
+           'fayyazbugti70@gmail.com'
+         ]) ||
         ('role' in get(/databases/$(database)/documents/users/$(uid)).data &&
          get(/databases/$(database)/documents/users/$(uid)).data.role == 'ADMIN')
       );

@@ -39,7 +39,9 @@ import com.example.data.buildMediaCacheKey
 import com.example.data.canOpenChat
 import com.example.data.computeNextRetryState
 import com.example.data.extractFirestoreMessage
+import com.example.data.formatModeratorBanReason
 import com.example.data.guardOutgoingAction
+import com.example.data.isModeratorEmail
 import com.example.data.isSoleAdmin
 import com.example.data.isUserBlockedBy
 import com.example.data.mergeMessagesWithDedup
@@ -372,7 +374,7 @@ class NeonChatViewModel(
             UiState.Success(list)
         }
         .catch { err -> emit(UiState.Error(extractFirestoreMessage(unwrapOrRethrow(err), "Failed to load stories"))) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, UiState.Loading)
 
     val activeStoryViewers: StateFlow<List<StoryViewer>> = _activeStoryId
         .flatMapLatest { id ->
@@ -1540,8 +1542,8 @@ class NeonChatViewModel(
                     when {
                         found == null -> onStatus(true, "No NeonChat user found with @$clean.")
                         found.resolvedUid == currentUserId ||
-                            found.email.equals(com.example.data.ADMIN_EMAIL, ignoreCase = true) -> {
-                            onStatus(true, "Admin account is hidden from moderation.")
+                            isModeratorEmail(found.email) -> {
+                            onStatus(true, "Moderator account is hidden from moderation.")
                         }
                         else -> {
                             profileCache.put(found)
@@ -1557,9 +1559,14 @@ class NeonChatViewModel(
     }
 
     fun toggleUserBan(targetUid: String, banned: Boolean, reason: String = "") {
+        val finalReason = if (banned) {
+            reason.trim().ifBlank { formatModeratorBanReason(currentUserEmail) }
+        } else {
+            ""
+        }
         viewModelScope.launch {
-            repository.setUserBanned(targetUid, banned, reason)
-                .onSuccess { _toastEvents.tryEmit(if (banned) "User banned & blocked from login/chat" else "User unbanned & restored") }
+            repository.setUserBanned(targetUid, banned, finalReason)
+                .onSuccess { _toastEvents.tryEmit(if (banned) "Permanently Banned" else "User unbanned & restored") }
                 .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Action failed.")) }
         }
     }
@@ -1567,8 +1574,56 @@ class NeonChatViewModel(
     fun toggleUserVerified(targetUid: String, verified: Boolean) {
         viewModelScope.launch {
             repository.setUserVerified(targetUid, verified)
-                .onSuccess { _toastEvents.tryEmit(if (verified) "Blue tick badge added" else "Blue tick badge removed") }
+                .onSuccess {
+                    _toastEvents.tryEmit(
+                        if (verified) "Blue Tick granted & reports reset" else "Blue tick badge removed"
+                    )
+                }
                 .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not update badge.")) }
+        }
+    }
+
+    fun handleReportAction(report: AdminReport, action: String, onDone: () -> Unit = {}) {
+        if (!isAdmin) {
+            _toastEvents.tryEmit("Moderation option not allowed for this Gmail.")
+            return
+        }
+        viewModelScope.launch {
+            when (action) {
+                "Ignore" -> {
+                    repository.markReportResolved(report.id, true)
+                    _toastEvents.tryEmit("Report ignored")
+                    onDone()
+                }
+                "Ban" -> {
+                    val targetUid = report.targetUid.trim()
+                    if (targetUid.isBlank()) {
+                        _toastEvents.tryEmit("No target user linked to this report.")
+                        return@launch
+                    }
+                    repository.setUserBanned(targetUid, true, formatModeratorBanReason(currentUserEmail))
+                        .onSuccess {
+                            repository.markReportResolved(report.id, true)
+                            _toastEvents.tryEmit("Permanently Banned")
+                            onDone()
+                        }
+                        .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Ban failed.")) }
+                }
+                "Blue Tick" -> {
+                    val targetUid = report.targetUid.trim()
+                    if (targetUid.isBlank()) {
+                        _toastEvents.tryEmit("No target user linked to this report.")
+                        return@launch
+                    }
+                    repository.setUserVerified(targetUid, true)
+                        .onSuccess {
+                            repository.markReportResolved(report.id, true)
+                            _toastEvents.tryEmit("Blue Tick Granted")
+                            onDone()
+                        }
+                        .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not grant Blue Tick.")) }
+                }
+            }
         }
     }
 

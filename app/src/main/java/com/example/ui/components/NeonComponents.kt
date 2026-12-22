@@ -451,6 +451,14 @@ val StoryRainbowColors = listOf(
     Color(0xFFFF0000),
 )
 
+val StorySeenRingColors = listOf(
+    Color(0xFF475569),
+    Color(0xFF94A3B8),
+    Color(0xFF38BDF8),
+    Color(0xFF64748B),
+    Color(0xFF475569),
+)
+
 @Composable
 fun StoryRainbowRing(
     size: Dp = 64.dp,
@@ -459,13 +467,13 @@ fun StoryRainbowRing(
     seen: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val angle = if (active && !seen) {
+    val angle = if (active) {
         val infiniteTransition = rememberInfiniteTransition(label = "story_ring_spin")
         val animatedAngle by infiniteTransition.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 3200, easing = LinearEasing),
+                animation = tween(durationMillis = if (seen) 5200 else 3200, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart,
             ),
             label = "story_ring_angle",
@@ -481,20 +489,33 @@ fun StoryRainbowRing(
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val strokePx = strokeWidth.toPx()
-            if (active && !seen) {
-                rotate(degrees = angle) {
+            val radius = (this.size.minDimension - strokePx) / 2f
+            when {
+                active && !seen -> {
+                    rotate(degrees = angle) {
+                        drawCircle(
+                            brush = Brush.sweepGradient(colors = StoryRainbowColors),
+                            style = Stroke(width = strokePx),
+                            radius = radius,
+                        )
+                    }
+                }
+                active && seen -> {
+                    rotate(degrees = angle) {
+                        drawCircle(
+                            brush = Brush.sweepGradient(colors = StorySeenRingColors),
+                            style = Stroke(width = strokePx),
+                            radius = radius,
+                        )
+                    }
+                }
+                else -> {
                     drawCircle(
-                        brush = Brush.sweepGradient(colors = StoryRainbowColors),
+                        color = Color(0xFF272C38),
                         style = Stroke(width = strokePx),
-                        radius = (this.size.minDimension - strokePx) / 2f,
+                        radius = radius,
                     )
                 }
-            } else {
-                drawCircle(
-                    color = if (seen) Color(0xFF475569) else Color(0xFF272C38),
-                    style = Stroke(width = strokePx),
-                    radius = (this.size.minDimension - strokePx) / 2f,
-                )
             }
         }
         Box(
