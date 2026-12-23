@@ -180,15 +180,18 @@ fun AdminPanelScreen(
         }
     }
 
-    val filteredReports = remember(allReports, pendingReports, showResolvedReports, q) {
+    val filteredReports = remember(allReports, pendingReports, showResolvedReports, liveProfiles, q) {
         val base = if (showResolvedReports) allReports else pendingReports
         if (q.isEmpty()) base
         else base.filter {
+            val reporter = liveProfiles[it.reporterUid]
             it.subject.lowercase().contains(q) ||
                 it.details.lowercase().contains(q) ||
                 it.reporterUid.lowercase().contains(q) ||
                 it.targetUid.lowercase().contains(q) ||
-                it.category.lowercase().contains(q)
+                it.category.lowercase().contains(q) ||
+                reporter?.displayName?.lowercase()?.contains(q) == true ||
+                reporter?.usernameLower?.contains(q) == true
         }
     }
 
@@ -658,30 +661,54 @@ fun AdminPanelScreen(
         )
     }
 
-    // Incoming Report Moderation Popup: Ignore | Ban | Blue Tick
+    // Incoming Report / Help & Support Moderation Popup
     selectedReportForAction?.let { rep ->
+        val isFeedback = rep.category.equals("FEEDBACK", ignoreCase = true)
         val targetUser = rep.targetUid.takeIf { it.isNotBlank() }?.let { liveProfiles[it] }
+        val reporterUser = rep.reporterUid.takeIf { it.isNotBlank() }?.let { liveProfiles[it] }
         val targetAudit = rep.targetUid.takeIf { it.isNotBlank() }?.let { userReportSummaries[it] }
-        val targetLabel = targetUser?.displayName?.ifBlank { "@${targetUser.username}" }
-            ?: rep.targetUid.takeIf { it.isNotBlank() }?.let { "User (${it.take(8)})" }
-            ?: "Reported Account"
+        val headerSubLabel = if (isFeedback && rep.targetUid.isBlank()) {
+            val name = reporterUser?.displayName?.ifBlank { "User" } ?: "User"
+            val handle = reporterUser?.username?.takeIf { it.isNotBlank() }?.let { " (@$it)" }.orEmpty()
+            "From: $name$handle • ${if (rep.resolved) "Resolved" else "Pending"}"
+        } else {
+            val targetLabel = targetUser?.displayName?.ifBlank { "@${targetUser.username}" }
+                ?: rep.targetUid.takeIf { it.isNotBlank() }?.let { "User (${it.take(8)})" }
+                ?: "Reported Account"
+            targetLabel + if (targetAudit != null) {
+                " • Reports: ${targetAudit.uniqueReportCount}/${targetAudit.autoBanThreshold}"
+            } else ""
+        }
         AlertDialog(
             onDismissRequest = { selectedReportForAction = null },
             shape = RoundedCornerShape(18.dp),
             containerColor = if (isDark) MaterialTheme.colorScheme.surfaceContainer else Color.White,
             title = {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = rep.subject.ifBlank { "Moderation Report" },
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    )
-                    Text(
-                        text = targetLabel + if (targetAudit != null) {
-                            " • Reports: ${targetAudit.uniqueReportCount}/${targetAudit.autoBanThreshold}"
-                        } else "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (isFeedback && rep.targetUid.isBlank()) {
+                        LiveUserAvatar(
+                            db = viewModel.repository.db,
+                            profile = reporterUser,
+                            fallbackName = reporterUser?.displayName?.ifBlank { "U" } ?: "U",
+                            size = 38.dp,
+                            viewerUid = viewModel.currentUserId,
+                            isAdminViewer = true,
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = rep.subject.ifBlank { if (isFeedback) "Help & Support" else "Moderation Report" },
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        )
+                        Text(
+                            text = headerSubLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             },
             text = {
@@ -1203,9 +1230,15 @@ private fun AdminPendingTab(
             }
         } else {
             items(reports, key = { it.id }) { rep ->
+                val isFeedback = rep.category.equals("FEEDBACK", ignoreCase = true)
                 val targetUser = rep.targetUid.takeIf { it.isNotBlank() }?.let { liveProfiles[it] }
                 val targetAudit = rep.targetUid.takeIf { it.isNotBlank() }?.let { reportSummaries[it] }
                 val reporterUser = liveProfiles[rep.reporterUid]
+                LaunchedEffect(rep.reporterUid) {
+                    if (rep.reporterUid.isNotBlank() && liveProfiles[rep.reporterUid] == null) {
+                        viewModel.ensureProfileSynced(rep.reporterUid)
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = cardBg,
@@ -1217,20 +1250,47 @@ private fun AdminPendingTab(
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = if (rep.resolved) SkyBadgeBg else Color(0xFFFEF9C3),
+                                color = when {
+                                    rep.resolved -> SkyBadgeBg
+                                    isFeedback -> Color(0xFFDBEAFE)
+                                    else -> Color(0xFFFEF9C3)
+                                },
                             ) {
                                 Text(
-                                    text = if (rep.resolved) "RESOLVED" else rep.category,
-                                    color = if (rep.resolved) SkyBadgeFg else Color(0xFF854D0E),
+                                    text = when {
+                                        rep.resolved -> "RESOLVED"
+                                        isFeedback -> "HELP & SUPPORT"
+                                        else -> rep.category
+                                    },
+                                    color = when {
+                                        rep.resolved -> SkyBadgeFg
+                                        isFeedback -> Color(0xFF1D4ED8)
+                                        else -> Color(0xFF854D0E)
+                                    },
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                 )
+                            }
+                            if (!rep.resolved) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color(0xFFFEE2E2),
+                                ) {
+                                    Text(
+                                        text = "PENDING",
+                                        color = Color(0xFFB91C1C),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                    )
+                                }
                             }
                             if (targetAudit != null && targetAudit.uniqueReportCount > 0L) {
                                 Spacer(modifier = Modifier.width(6.dp))
@@ -1248,18 +1308,46 @@ private fun AdminPendingTab(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+
+                        // Reporter profile header (photo, display name, @username)
+                        val reporterName = reporterUser?.displayName?.ifBlank { "User" } ?: "User"
+                        val reporterUsername = reporterUser?.username?.takeIf { it.isNotBlank() }?.let { "@$it" }.orEmpty()
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            LiveUserAvatar(
+                                db = viewModel.repository.db,
+                                profile = reporterUser,
+                                fallbackName = reporterName,
+                                size = 34.dp,
+                                viewerUid = viewModel.currentUserId,
+                                isAdminViewer = true,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = reporterName,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (reporterUsername.isNotEmpty()) {
+                                    Text(
+                                        text = reporterUsername,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SkyPrimaryBlue,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+
                         Text(rep.subject, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
                         Text(
                             rep.details,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        val fromLabel = reporterUser?.username?.takeIf { it.isNotBlank() }?.let { "@$it" }
-                            ?: "User (${rep.reporterUid.take(6)})"
-                        Text(
-                            "From: $fromLabel",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SkyPrimaryBlue,
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),

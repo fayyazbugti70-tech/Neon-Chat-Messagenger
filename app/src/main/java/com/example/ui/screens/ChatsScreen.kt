@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -217,6 +219,7 @@ fun ChatsScreen(
     var viewingStoryStartIndex by remember { mutableIntStateOf(0) }
     var viewingStorySession by remember { mutableIntStateOf(0) }
     var quickPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var showHeaderReportPicker by remember { mutableStateOf(false) }
 
     val openAvatarStoryOrProfile: (UserProfile) -> Unit = { target ->
         val userStories = activeStoriesByAuthor[target.resolvedUid].orEmpty()
@@ -448,6 +451,29 @@ fun ChatsScreen(
                                         selectedChatIds = emptySet()
                                     },
                                 )
+                                if (selectedPartnerIds.isNotEmpty()) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Report",
+                                                color = Color(0xFFD92D20),
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("chats_selection_report_item"),
+                                        onClick = {
+                                            showSelectionPopup = false
+                                            val target = selectedPartnerIds.first()
+                                            selectedChatIds = emptySet()
+                                            viewModel.submitReport(
+                                                category = "REPORT",
+                                                subject = "Reported user",
+                                                details = "Reported from chat options menu",
+                                                targetUid = target,
+                                            )
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -564,6 +590,27 @@ fun ChatsScreen(
                                             onClick = { showMenu = false; onOpenAdmin() },
                                         )
                                     }
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Report",
+                                                color = Color(0xFFFFD1CE),
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Filled.Flag,
+                                                contentDescription = null,
+                                                tint = Color(0xFFFFD1CE),
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("chats_header_report_item"),
+                                        onClick = {
+                                            showMenu = false
+                                            showHeaderReportPicker = true
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -713,127 +760,6 @@ fun ChatsScreen(
                                     banner = banner,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                                 )
-                            }
-                        }
-
-                        if (searchQuery.isBlank() && !inSelectionMode && directoryUsers.isNotEmpty()) {
-                            item(key = "live_people_strip") {
-                                Column(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(
-                                            text = "People on NeonChat",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        Text(
-                                            text = "${directoryUsers.size} synced",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFF0066FF),
-                                        )
-                                    }
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        items(directoryUsers, key = { "live_${it.resolvedUid}" }) { user ->
-                                            val label = user.displayName.ifBlank { "@${user.username}" }
-                                            val userStories = activeStoriesByAuthor[user.resolvedUid].orEmpty()
-                                            val hasActiveStory = userStories.isNotEmpty()
-                                            val allStoriesSeen = hasActiveStory && userStories.all { it.id in seenStoryIds }
-                                            val canShowOnline = !isUserBlockedBy(viewModel.currentUserId, user.resolvedUid, blockedByMap) &&
-                                                user.isOnlineVisibleTo(viewModel.currentUserId, isAdminViewer = false)
-                                            Column(
-                                                modifier = Modifier
-                                                    .width(72.dp)
-                                                    .clip(RoundedCornerShape(14.dp))
-                                                    .clickable {
-                                                        viewModel.startChatWith(user.resolvedUid) { chatId ->
-                                                            onOpenChat(chatId)
-                                                        }
-                                                    }
-                                                    .padding(vertical = 4.dp, horizontal = 2.dp)
-                                                    .testTag("live_user_${user.resolvedUid}"),
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(58.dp)
-                                                        .clip(CircleShape)
-                                                        .clickable { openAvatarStoryOrProfile(user) }
-                                                        .testTag("live_user_avatar_${user.resolvedUid}"),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    if (hasActiveStory) {
-                                                        StoryRainbowRing(
-                                                            size = 58.dp,
-                                                            strokeWidth = 2.6.dp,
-                                                            active = true,
-                                                            seen = allStoriesSeen,
-                                                        ) {
-                                                            LiveUserAvatar(
-                                                                db = viewModel.repository.db,
-                                                                profile = user,
-                                                                fallbackName = label,
-                                                                size = 46.dp,
-                                                                showOnlineDot = false,
-                                                                viewerUid = viewModel.currentUserId,
-                                                                isAdminViewer = false,
-                                                            )
-                                                        }
-                                                        if (canShowOnline) {
-                                                            Box(
-                                                                modifier = Modifier
-                                                                    .align(Alignment.BottomEnd)
-                                                                    .padding(2.dp)
-                                                                    .size(13.dp)
-                                                                    .clip(CircleShape)
-                                                                    .background(MaterialTheme.colorScheme.surface)
-                                                                    .padding(2.dp)
-                                                                    .clip(CircleShape)
-                                                                    .background(OnlineGreen),
-                                                            )
-                                                        }
-                                                    } else {
-                                                        LiveUserAvatar(
-                                                            db = viewModel.repository.db,
-                                                            profile = user,
-                                                            fallbackName = label,
-                                                            size = 50.dp,
-                                                            showOnlineDot = canShowOnline,
-                                                            viewerUid = viewModel.currentUserId,
-                                                            isAdminViewer = false,
-                                                        )
-                                                    }
-                                                }
-                                                Spacer(Modifier.height(4.dp))
-                                                Text(
-                                                    text = label,
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                                if (user.username.isNotBlank()) {
-                                                    Text(
-                                                        text = "@${user.username}",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                                    )
-                                }
                             }
                         }
 
@@ -1575,11 +1501,117 @@ fun ChatsScreen(
                                     modifier = Modifier.size(22.dp),
                                 )
                             }
+                            if (p.resolvedUid.isNotBlank() && p.resolvedUid != viewModel.currentUserId) {
+                                IconButton(
+                                    onClick = {
+                                        val uid = p.resolvedUid
+                                        contactPreviewProfile = null
+                                        viewModel.submitReport(
+                                            category = "REPORT",
+                                            subject = "Reported user",
+                                            details = "Reported from profile popup",
+                                            targetUid = uid,
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("profile_popup_report_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Flag,
+                                        contentDescription = "Report User",
+                                        tint = Color(0xFFD92D20),
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showHeaderReportPicker) {
+        val reportableUsers = remember(allThreads, directoryUsers, liveProfiles, viewModel.currentUserId) {
+            val fromThreads = allThreads.mapNotNull { liveProfiles[it.partnerUid(viewModel.currentUserId)] }
+            (fromThreads + directoryUsers)
+                .filter { it.resolvedUid.isNotBlank() && it.resolvedUid != viewModel.currentUserId }
+                .distinctBy { it.resolvedUid }
+        }
+        AlertDialog(
+            onDismissRequest = { showHeaderReportPicker = false },
+            title = { Text("Report") },
+            text = {
+                if (reportableUsers.isEmpty()) {
+                    Text("No users available to report right now.")
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        items(reportableUsers, key = { "rep_${it.resolvedUid}" }) { target ->
+                            val label = target.displayName.ifBlank { "@${target.username}" }.ifBlank { "NeonChat User" }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        showHeaderReportPicker = false
+                                        viewModel.submitReport(
+                                            category = "REPORT",
+                                            subject = "Reported user",
+                                            details = "Reported from header menu",
+                                            targetUid = target.resolvedUid,
+                                        )
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 10.dp)
+                                    .testTag("report_picker_${target.resolvedUid}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                LiveUserAvatar(
+                                    db = viewModel.repository.db,
+                                    profile = target,
+                                    fallbackName = label,
+                                    size = 38.dp,
+                                    viewerUid = viewModel.currentUserId,
+                                    isAdminViewer = false,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (target.username.isNotBlank()) {
+                                        Text(
+                                            text = "@${target.username}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "Report",
+                                    color = Color(0xFFD92D20),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showHeaderReportPicker = false }) { Text("Cancel") }
+            },
+        )
     }
 
     if (viewingStoryQueue.isNotEmpty()) {

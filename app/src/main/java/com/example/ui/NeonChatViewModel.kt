@@ -1754,21 +1754,30 @@ class NeonChatViewModel(
         }
     }
 
-    fun submitReport(category: String, subject: String, details: String, targetUid: String = "", onDone: () -> Unit = {}) {
+    fun submitReport(
+        category: String,
+        subject: String,
+        details: String,
+        targetUid: String = "",
+        onError: () -> Unit = {},
+        onDone: () -> Unit = {},
+    ) {
         viewModelScope.launch {
             repository.submitReport(category, subject, details, targetUid)
-                .onSuccess { res ->
+                .onSuccess {
+                    // Keep report count and auto-ban threshold strictly internal; never expose them in UI
                     val toast = when {
-                        res.autoBanned -> "Account automatically banned after ${res.uniqueReportCount} unique reports."
-                        res.duplicateReporter -> "Already reported by you. Details forwarded to Admin."
-                        category.equals("REPORT", ignoreCase = true) && targetUid.isNotBlank() && res.autoBanThreshold > 0 ->
-                            "Report recorded (${res.uniqueReportCount}/${res.autoBanThreshold})."
+                        category.equals("REPORT", ignoreCase = true) -> "Your ID is reported."
+                        category.equals("FEEDBACK", ignoreCase = true) -> "Sent to Admin & Moderators!"
                         else -> "Sent to Admin Inbox"
                     }
                     _toastEvents.tryEmit(toast)
                     onDone()
                 }
-                .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not send report.")) }
+                .onFailure { err ->
+                    onError()
+                    _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not send report."))
+                }
         }
     }
 

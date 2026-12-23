@@ -11,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.zIndex
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Block
@@ -428,7 +431,7 @@ private fun NeonChatRoot(
                         )
                         Text("Your ID is banned", style = MaterialTheme.typography.headlineMedium, color = DangerRed)
                         Text(
-                            activeBanMessage,
+                            com.example.data.stripModeratorEmail(activeBanMessage),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -808,21 +811,25 @@ private fun GlassNavItem(
                     modifier = Modifier.size(23.dp),
                 )
                 if (badgeCount > 0) {
+                    val pillShape = RoundedCornerShape(999.dp)
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .offset(x = 10.dp, y = (-4).dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(DangerRed)
-                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                            .offset(x = 8.dp, y = (-6).dp)
+                            .zIndex(10f)
+                            .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                            .clip(pillShape)
+                            .background(Color(0xFF0088FF))
+                            .border(width = 2.dp, color = Color.White, shape = pillShape)
+                            .padding(horizontal = 5.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = if (badgeCount > 99) "99+" else badgeCount.toString(),
                             color = Color.White,
-                            fontSize = 8.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            lineHeight = 9.sp,
+                            lineHeight = 11.sp,
                         )
                     }
                 }

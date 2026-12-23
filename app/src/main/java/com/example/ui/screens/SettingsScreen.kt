@@ -641,41 +641,70 @@ fun SettingsScreen(
         )
     }
 
-    // 8. Help & Support Dialog (Submit feedback directly to Admin Inbox)
+    // 8. Help & Support Dialog (Submit feedback directly to Admin/Moderator Inbox)
     if (showHelpDialog) {
         var subject by remember { mutableStateOf("") }
         var details by remember { mutableStateOf("") }
+        var isSending by remember { mutableStateOf(false) }
+        val canSend = !isSending && subject.trim().isNotEmpty() && details.trim().isNotEmpty()
         AlertDialog(
-            onDismissRequest = { showHelpDialog = false },
+            onDismissRequest = { if (!isSending) showHelpDialog = false },
             title = { Text("Help & Support") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Send feedback or a report directly to the NeonChat administrator.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "Send feedback or a report directly to the NeonChat administrator.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     OutlinedTextField(
                         value = subject,
                         onValueChange = { subject = it.take(120) },
                         label = { Text("Subject") },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !isSending,
+                        modifier = Modifier.fillMaxWidth().testTag("help_support_subject"),
                     )
                     OutlinedTextField(
                         value = details,
                         onValueChange = { details = it.take(800) },
                         label = { Text("Details") },
-                        maxLines = 3,
-                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 4,
+                        enabled = !isSending,
+                        modifier = Modifier.fillMaxWidth().testTag("help_support_details"),
                     )
                 }
             },
             confirmButton = {
                 Button(
-                    enabled = subject.isNotBlank() && details.isNotBlank(),
+                    enabled = canSend,
+                    modifier = Modifier.testTag("help_support_send"),
                     onClick = {
-                        viewModel.submitReport("FEEDBACK", subject, details) { showHelpDialog = false }
+                        val cleanSubject = subject.trim()
+                        val cleanDetails = details.trim()
+                        if (cleanSubject.isEmpty() || cleanDetails.isEmpty()) return@Button
+                        isSending = true
+                        viewModel.submitReport(
+                            category = "FEEDBACK",
+                            subject = cleanSubject,
+                            details = cleanDetails,
+                            onDone = {
+                                isSending = false
+                                showHelpDialog = false
+                            },
+                            onError = {
+                                isSending = false
+                            },
+                        )
                     },
-                ) { Text("Send") }
+                ) { Text(if (isSending) "Sending…" else "Send") }
             },
-            dismissButton = { TextButton(onClick = { showHelpDialog = false }) { Text("Cancel") } },
+            dismissButton = {
+                TextButton(
+                    enabled = !isSending,
+                    onClick = { showHelpDialog = false },
+                ) { Text("Cancel") }
+            },
         )
     }
 }

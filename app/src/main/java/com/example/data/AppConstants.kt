@@ -19,9 +19,21 @@ fun isModeratorEmail(email: String?): Boolean {
 
 fun canAccessModeration(email: String?): Boolean = isModeratorEmail(email)
 
-fun formatModeratorBanReason(moderatorEmail: String): String {
-    val clean = moderatorEmail.trim().lowercase().ifBlank { ADMIN_EMAIL }
-    return "Banned by Moderator ($clean)"
+private val EMAIL_IN_PARENS_REGEX = Regex("\\s*\\([^)]*@[^)]*\\)")
+private val BARE_EMAIL_REGEX = Regex("\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b")
+
+fun formatModeratorBanReason(moderatorEmail: String = ""): String {
+    return "Banned by Moderator"
+}
+
+fun stripModeratorEmail(reason: String): String {
+    val cleaned = reason
+        .replace(EMAIL_IN_PARENS_REGEX, "")
+        .replace(BARE_EMAIL_REGEX, "")
+        .replace(Regex("\\s{2,}"), " ")
+        .trim()
+        .trimEnd('-', ':', '(', ')', ' ')
+    return cleaned.ifBlank { "Banned by Moderator" }
 }
 
 const val MAX_MEDIA_RAW_BYTES = 220 * 1024 // Per-doc chunk size (<= ~294 KB Base64, safely under 1 MiB)

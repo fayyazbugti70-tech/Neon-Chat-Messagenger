@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -13,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,6 +39,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,6 +56,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.data.UserProfile
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlin.math.abs
 
 val WhatsAppGreen = Color(0xFF16A34A)
 val WhatsAppGreenSoft = Color(0xFFDCFCE7)
@@ -473,43 +482,201 @@ private fun SmallOneBadge(active: Boolean, locked: Boolean) {
 }
 
 /**
- * Playable regular voice note bubble content.
+ * WhatsApp-style playable voice message bubble content:
+ * 48dp avatar with bottom-right mic badge + play/pause button + dot + waveform bars + duration/time/ticks row.
  */
 @Composable
 fun VoiceBubbleContent(
+    db: FirebaseFirestore,
+    senderProfile: UserProfile?,
+    fallbackName: String,
+    viewerUid: String,
+    seedKey: String,
     durationSec: Int,
     isPlaying: Boolean,
+    isMine: Boolean,
+    isDark: Boolean,
     viewOnce: Boolean,
+    timeLabel: String = "",
+    metaStatusContent: (@Composable () -> Unit)? = null,
     onTogglePlay: () -> Unit,
 ) {
     val label = "%d:%02d".format(durationSec / 60, durationSec % 60)
+    val durationText = if (viewOnce) "$label • Once" else label
+    val metaColor = if (isDark) Color(0xFF94A3B8) else Color(0xFF6B7280)
+    val iconColor = if (isDark) Color(0xFFCBD5E1) else Color(0xFF6B7280)
+    val activeBarColor = if (isDark) Color(0xFF38BDF8) else Color(0xFF4B5563)
+    val inactiveBarColor = if (isDark) Color(0xFF475569) else Color(0xFF9CA3AF)
+    val badgeBgColor = when {
+        isMine && !isDark -> Color(0xFFDCF8C6)
+        isMine && isDark -> Color(0xFF0E3D31)
+        !isMine && !isDark -> Color.White
+        else -> MaterialTheme.colorScheme.surfaceContainer
+    }
+
+    val bars = remember(seedKey, durationSec) {
+        val count = 28
+        var seed = (seedKey.hashCode() * 31 + durationSec * 17)
+        if (seed == 0) seed = 4219
+        List(count) { idx ->
+            seed = seed * 1103515245 + 12345
+            val r = abs(seed ushr 16) % 100
+            val edgeFade = if (idx < 2 || idx > count - 4) 0.35f else 1f
+            ((0.20f + (r / 100f) * 0.78f) * edgeFade).coerceIn(0.16f, 0.96f)
+        }
+    }
+
+    val playbackProgress = remember(seedKey) { Animatable(0f) }
+    LaunchedEffect(isPlaying, durationSec) {
+        if (isPlaying) {
+            playbackProgress.snapTo(0f)
+            playbackProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = (durationSec.coerceAtLeast(1) * 1000),
+                    easing = LinearEasing,
+                ),
+            )
+        } else {
+            playbackProgress.snapTo(0f)
+        }
+    }
+
+    val currentProgress = playbackProgress.value
+    val elapsedSec = if (isPlaying) {
+        (currentProgress * durationSec).toInt().coerceIn(0, durationSec)
+    } else {
+        durationSec
+    }
+    val displayDuration = if (isPlaying && !viewOnce) {
+        "%d:%02d".format(elapsedSec / 60, elapsedSec % 60)
+    } else {
+        durationText
+    }
+
     Row(
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .clickable(onClick = onTogglePlay)
+            .fillMaxWidth()
             .padding(vertical = 2.dp),
     ) {
+        // 48dp circular sender avatar with bottom-right microphone badge
+        Box(modifier = Modifier.size(50.dp)) {
+            LiveUserAvatar(
+                db = db,
+                profile = senderProfile,
+                fallbackName = fallbackName,
+                size = 48.dp,
+                showOnlineDot = false,
+                viewerUid = viewerUid,
+                isAdminViewer = false,
+                modifier = Modifier.align(Alignment.Center),
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = 1.dp, y = 1.dp)
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(badgeBgColor),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Mic,
+                    contentDescription = "Voice message",
+                    tint = iconColor,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
+        }
+
+        // Play / Pause button with 48dp accessible touch target
         Box(
             modifier = Modifier
-                .size(36.dp)
+                .size(40.dp)
+                .minimumInteractiveComponentSize()
                 .clip(CircleShape)
-                .background(WhatsAppGreen),
+                .clickable(onClick = onTogglePlay)
+                .testTag("voice_play_button"),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                contentDescription = if (isPlaying) "Pause voice note" else "Play voice note",
-                tint = Color.White,
-                modifier = Modifier.size(20.dp),
+                imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                contentDescription = if (isPlaying) "Pause voice message" else "Play voice message",
+                tint = iconColor,
+                modifier = Modifier.size(30.dp),
             )
         }
-        Spacer(modifier = Modifier.width(8.dp))
-        Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = WhatsAppGreen, modifier = Modifier.size(22.dp))
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(
-            text = if (viewOnce) "$label • Once" else label,
-            style = MaterialTheme.typography.labelLarge,
-        )
+
+        // Right column: dot + waveform bars on top, duration + timestamp/ticks below
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clickable(onClick = onTogglePlay),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(22.dp),
+            ) {
+                val h = size.height
+                val w = size.width
+                val dotRadius = 5.dp.toPx()
+                val startX = dotRadius + 6.dp.toPx()
+                val waveWidth = (w - startX).coerceAtLeast(10f)
+                val slotWidth = waveWidth / bars.size
+                val barWidth = 2.4.dp.toPx().coerceAtMost(slotWidth * 0.65f)
+
+                bars.forEachIndexed { idx, amp ->
+                    val frac = idx.toFloat() / bars.size.toFloat()
+                    val barH = (h * amp).coerceAtLeast(3.dp.toPx())
+                    val x = startX + idx * slotWidth + (slotWidth - barWidth) / 2f
+                    val y = (h - barH) / 2f
+                    drawRoundRect(
+                        color = if (isPlaying && frac <= currentProgress) activeBarColor else inactiveBarColor,
+                        topLeft = Offset(x, y),
+                        size = Size(barWidth, barH),
+                        cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
+                    )
+                }
+
+                val thumbX = (dotRadius + currentProgress * (w - dotRadius * 2f)).coerceIn(dotRadius, w - dotRadius)
+                drawCircle(
+                    color = if (isPlaying) Color(0xFF0284C7) else iconColor,
+                    radius = dotRadius,
+                    center = Offset(thumbX, h / 2f),
+                )
+            }
+
+            Spacer(modifier = Modifier.height(3.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = displayDuration,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Normal,
+                    ),
+                    color = metaColor,
+                    maxLines = 1,
+                )
+                if (metaStatusContent != null) {
+                    metaStatusContent()
+                } else if (timeLabel.isNotBlank()) {
+                    Text(
+                        text = timeLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = metaColor,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }

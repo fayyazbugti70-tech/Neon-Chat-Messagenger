@@ -130,6 +130,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ChatMessage
 import com.example.data.ConnectionState
 import com.example.data.UiState
+import com.example.data.UserProfile
 import com.example.data.VoicePlayerHelper
 import com.example.data.VoiceRecorderHelper
 import com.example.data.isUserBlockedBy
@@ -627,6 +628,25 @@ fun ChatRoomScreen(
                                         onClick = {
                                             showOverflowMenu = false
                                             viewModel.setBlockState(partnerId, !iBlocked)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Report",
+                                                color = Color(0xFFD92D20),
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("chat_room_report_menu_item"),
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            viewModel.submitReport(
+                                                category = "REPORT",
+                                                subject = "Reported user",
+                                                details = "Reported from chat header menu",
+                                                targetUid = partnerId,
+                                            )
                                         },
                                     )
                                 }
@@ -1167,9 +1187,22 @@ fun ChatRoomScreen(
                                         )
                                         .padding(horizontal = 12.dp, vertical = 3.dp),
                                 ) {
+                                    val voiceSenderProfile = if (isMine) {
+                                        liveProfiles[viewModel.currentUserId] ?: (myProfileState as? UiState.Success)?.data
+                                    } else {
+                                        liveProfiles[msg.senderId] ?: partner
+                                    }
+                                    val voiceFallbackName = if (isMine) {
+                                        viewModel.initialDisplayName
+                                    } else {
+                                        partner?.displayName?.ifBlank { "@${partner.username}" } ?: "User"
+                                    }
                                     ChatRoomBubble(
                                         db = viewModel.repository.db,
                                         message = msg,
+                                        senderProfile = voiceSenderProfile,
+                                        senderFallbackName = voiceFallbackName,
+                                        viewerUid = viewModel.currentUserId,
                                         isMine = isMine,
                                         isDark = isDark,
                                         isOffline = isOffline,
@@ -1740,6 +1773,9 @@ private fun ViewOnceViewerModal(
 private fun ChatRoomBubble(
     db: com.google.firebase.firestore.FirebaseFirestore,
     message: ChatMessage,
+    senderProfile: UserProfile?,
+    senderFallbackName: String,
+    viewerUid: String,
     isMine: Boolean,
     isDark: Boolean,
     isOffline: Boolean,
@@ -1755,13 +1791,16 @@ private fun ChatRoomBubble(
 ) {
     val timeStr = remember(message.createdAt, message.localOrderMs) {
         val d = message.createdAt?.toDate() ?: Date(message.localOrderMs.takeIf { it > 0L } ?: System.currentTimeMillis())
-        SimpleDateFormat("h:mm a", Locale.getDefault()).format(d)
+        SimpleDateFormat("h:mm a", Locale.getDefault()).format(d).lowercase(Locale.getDefault())
     }
+    val isPlainVoice = !message.deleted && !message.viewOnce && message.messageType == "VOICE" &&
+        message.text.isBlank() && message.translation.isBlank() && message.replyToText.isBlank()
+    val effectiveStatus = if (message.status == "read" && !receiptsActive) "delivered" else message.status
     val bubbleShape = RoundedCornerShape(
-        topStart = 14.dp,
-        topEnd = 14.dp,
-        bottomStart = if (isMine) 14.dp else 4.dp,
-        bottomEnd = if (isMine) 4.dp else 14.dp,
+        topStart = 16.dp,
+        topEnd = 16.dp,
+        bottomStart = if (isMine) 16.dp else 4.dp,
+        bottomEnd = if (isMine) 4.dp else 16.dp,
     )
     val bgColor = when {
         isMine && !isDark -> Color(0xFFDCF8C6)
@@ -1776,13 +1815,18 @@ private fun ChatRoomBubble(
             shape = bubbleShape,
             color = bgColor,
             border = if (isSelected) BorderStroke(1.5.dp, WhatsAppGreen.copy(alpha = 0.65f)) else null,
-            shadowElevation = 1.dp,
+            shadowElevation = if (isMine) 0.5.dp else 1.5.dp,
             modifier = Modifier
-                .widthIn(max = 290.dp)
+                .widthIn(min = if (isPlainVoice) 268.dp else 0.dp, max = if (message.messageType == "VOICE" && !message.viewOnce) 330.dp else 290.dp)
                 .clip(bubbleShape)
                 .combinedClickable(onClick = onTap, onLongClick = onLongClick),
         ) {
-            Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)) {
+            Column(
+                modifier = Modifier.padding(
+                    horizontal = if (isPlainVoice) 12.dp else 11.dp,
+                    vertical = if (isPlainVoice) 8.dp else 7.dp,
+                ),
+            ) {
                 if (message.deleted) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(Icons.Filled.Block, contentDescription = "Deleted", tint = Color(0xFF667781), modifier = Modifier.size(15.dp))
@@ -1847,9 +1891,52 @@ private fun ChatRoomBubble(
                     } else {
                         if (message.messageType == "VOICE") {
                             VoiceBubbleContent(
+                                db = db,
+                                senderProfile = senderProfile,
+                                fallbackName = senderFallbackName,
+                                viewerUid = viewerUid,
+                                seedKey = message.clientTempId.ifBlank { message.id },
                                 durationSec = message.audioDurationSec.toInt(),
                                 isPlaying = isPlayingVoice,
+                                isMine = isMine,
+                                isDark = isDark,
                                 viewOnce = false,
+                                timeLabel = timeStr,
+                                metaStatusContent = if (isPlainVoice) {
+                                    {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            if (message.pinned) {
+                                                Icon(Icons.Filled.PushPin, contentDescription = "Pinned", tint = Color(0xFF6B7280), modifier = Modifier.size(11.dp))
+                                            }
+                                            if (message.starred) {
+                                                Icon(Icons.Filled.Star, contentDescription = "Starred", tint = Color(0xFFF59E0B), modifier = Modifier.size(11.dp))
+                                            }
+                                            Text(
+                                                text = when (effectiveStatus) {
+                                                    "failed" -> "Tap to retry"
+                                                    "sending" -> if (isOffline) "Waiting…" else "Sending…"
+                                                    else -> timeStr
+                                                },
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                                color = if (effectiveStatus == "failed") DangerRed else if (isDark) Color(0xFF94A3B8) else Color(0xFF6B7280),
+                                                maxLines = 1,
+                                            )
+                                            if (isMine) {
+                                                val (icon, tint, statusDesc) = when (effectiveStatus) {
+                                                    "sending" -> Triple(Icons.Filled.Schedule, Color(0xFF6B7280), "Sending")
+                                                    "failed" -> Triple(Icons.Filled.ErrorOutline, DangerRed, "Failed")
+                                                    "read" -> Triple(Icons.Filled.DoneAll, SkyBlue, "Read")
+                                                    "delivered" -> Triple(Icons.Filled.DoneAll, Color(0xFF6B7280), "Delivered")
+                                                    else -> Triple(Icons.Filled.Check, Color(0xFF6B7280), "Sent")
+                                                }
+                                                Icon(icon, contentDescription = statusDesc, tint = tint, modifier = Modifier.size(15.dp))
+                                            }
+                                        }
+                                    }
+                                } else null,
                                 onTogglePlay = onTogglePlayVoice,
                             )
                             if (message.text.isNotBlank()) {
@@ -1945,44 +2032,45 @@ private fun ChatRoomBubble(
                     }
                 }
 
-                Spacer(Modifier.height(2.dp))
-                val effectiveStatus = if (message.status == "read" && !receiptsActive) "delivered" else message.status
-                Row(
-                    modifier = Modifier.align(Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (message.pinned && !message.deleted) {
-                        Icon(Icons.Filled.PushPin, contentDescription = "Pinned", tint = Color(0xFF64748B), modifier = Modifier.size(11.dp))
-                    }
-                    if (message.starred && !message.deleted) {
-                        Icon(Icons.Filled.Star, contentDescription = "Starred", tint = Color(0xFFF59E0B), modifier = Modifier.size(11.dp))
-                    }
-                    if (message.edited && !message.deleted) {
-                        Text(
-                            text = "edited",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = Color(0xFF64748B),
-                        )
-                    }
-                    Text(
-                        text = when (effectiveStatus) {
-                            "failed" -> "Tap to retry"
-                            "sending" -> if (isOffline) "Waiting for internet…" else "Sending…"
-                            else -> timeStr
-                        },
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = if (effectiveStatus == "failed") DangerRed else Color(0xFF64748B),
-                    )
-                    if (isMine && !message.deleted) {
-                        val (icon, tint, statusDesc) = when (effectiveStatus) {
-                            "sending" -> Triple(Icons.Filled.Schedule, Color(0xFF64748B), "Sending")
-                            "failed" -> Triple(Icons.Filled.ErrorOutline, DangerRed, "Failed")
-                            "read" -> Triple(Icons.Filled.DoneAll, SkyBlue, "Read")
-                            "delivered" -> Triple(Icons.Filled.DoneAll, Color(0xFF64748B), "Delivered")
-                            else -> Triple(Icons.Filled.Check, Color(0xFF64748B), "Sent")
+                if (!isPlainVoice) {
+                    Spacer(Modifier.height(2.dp))
+                    Row(
+                        modifier = Modifier.align(Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (message.pinned && !message.deleted) {
+                            Icon(Icons.Filled.PushPin, contentDescription = "Pinned", tint = Color(0xFF64748B), modifier = Modifier.size(11.dp))
                         }
-                        Icon(icon, contentDescription = statusDesc, tint = tint, modifier = Modifier.size(14.dp))
+                        if (message.starred && !message.deleted) {
+                            Icon(Icons.Filled.Star, contentDescription = "Starred", tint = Color(0xFFF59E0B), modifier = Modifier.size(11.dp))
+                        }
+                        if (message.edited && !message.deleted) {
+                            Text(
+                                text = "edited",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = Color(0xFF64748B),
+                            )
+                        }
+                        Text(
+                            text = when (effectiveStatus) {
+                                "failed" -> "Tap to retry"
+                                "sending" -> if (isOffline) "Waiting for internet…" else "Sending…"
+                                else -> timeStr
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = if (effectiveStatus == "failed") DangerRed else Color(0xFF64748B),
+                        )
+                        if (isMine && !message.deleted) {
+                            val (icon, tint, statusDesc) = when (effectiveStatus) {
+                                "sending" -> Triple(Icons.Filled.Schedule, Color(0xFF64748B), "Sending")
+                                "failed" -> Triple(Icons.Filled.ErrorOutline, DangerRed, "Failed")
+                                "read" -> Triple(Icons.Filled.DoneAll, SkyBlue, "Read")
+                                "delivered" -> Triple(Icons.Filled.DoneAll, Color(0xFF64748B), "Delivered")
+                                else -> Triple(Icons.Filled.Check, Color(0xFF64748B), "Sent")
+                            }
+                            Icon(icon, contentDescription = statusDesc, tint = tint, modifier = Modifier.size(14.dp))
+                        }
                     }
                 }
             }
