@@ -104,6 +104,18 @@ data class MediaBlob(
 data class ChatThread(
     @DocumentId val id: String = "",
     val participantIds: List<String> = emptyList(),
+    val threadType: String = "DIRECT",
+    val groupName: String = "",
+    val groupAvatarUrl: String = "",
+    val groupAvatarMediaPath: String = "",
+    val groupAvatarMediaVersion: Long = 0L,
+    val adminIds: List<String> = emptyList(),
+    val createdBy: String = "",
+    val disappearingSeconds: Long = 0L,
+    val allowMembersEditInfo: Boolean = true,
+    val allowMembersSendMessages: Boolean = true,
+    val allowMembersAddMembers: Boolean = true,
+    val unreadUids: List<String> = emptyList(),
     val lastMessageText: String = "",
     val lastMessageSenderId: String = "",
     val lastMessageStatus: String = "",
@@ -114,8 +126,39 @@ data class ChatThread(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
+    val isGroup: Boolean
+        get() = threadType.equals("GROUP", ignoreCase = true) || participantIds.size > 2
+
     fun partnerUid(myUid: String): String =
-        participantIds.firstOrNull { it != myUid } ?: myUid
+        if (isGroup) "" else participantIds.firstOrNull { it != myUid } ?: myUid
+
+    fun isAdmin(uid: String): Boolean =
+        uid.isNotBlank() && (uid in adminIds || (adminIds.isEmpty() && createdBy == uid))
+
+    fun hasUnreadFor(uid: String): Boolean =
+        if (isGroup) (uid in unreadUids || (unreadBy == uid && unreadCount > 0L))
+        else (unreadBy == uid && unreadCount > 0L)
+
+    fun resolvedTitle(profiles: Map<String, UserProfile>, myUid: String): String {
+        if (!isGroup) {
+            val partner = profiles[partnerUid(myUid)]
+            return partner?.displayName?.ifBlank { "@${partner.username}" } ?: "NeonChat User"
+        }
+        val explicit = groupName.trim()
+        if (explicit.isNotBlank()) return explicit
+        val others = participantIds
+            .filter { it != myUid }
+            .mapNotNull { uid ->
+                profiles[uid]?.displayName?.ifBlank {
+                    profiles[uid]?.username?.takeIf { it.isNotBlank() }?.let { "@$it" }
+                }
+            }
+        return when {
+            others.isEmpty() -> "New group"
+            others.size <= 3 -> others.joinToString(", ")
+            else -> "${others.take(2).joinToString(", ")} +${others.size - 2}"
+        }
+    }
 }
 
 @Keep
@@ -146,6 +189,7 @@ data class ChatMessage(
     val replyToSenderName: String = "",
     val clientTempId: String = "",
     val status: String = "sent",
+    val expiresAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     val deliveredAt: Timestamp? = null,
     val readAt: Timestamp? = null,

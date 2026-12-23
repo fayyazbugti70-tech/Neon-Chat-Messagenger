@@ -865,7 +865,7 @@ fun StoriesScreen(
                 pickedIsVideo = false
             },
             onPickAnother = { launchMediaPicker() },
-            onPublish = { caption, rotationDeg, cropContain, audience, editedBitmap, onError ->
+            onPublish = { caption, rotationDeg, cropContain, audience, editedBitmap, videoOptions, onError ->
                 if (pickedIsVideo) {
                     viewModel.postVideoStory(
                         uri = uri,
@@ -873,6 +873,11 @@ fun StoriesScreen(
                         rotationDeg = rotationDeg,
                         cropContain = cropContain,
                         audience = audience,
+                        trimStartMs = videoOptions.trimStartMs,
+                        trimEndMs = videoOptions.trimEndMs,
+                        durationMs = videoOptions.durationMs,
+                        muteVideo = videoOptions.muteVideo,
+                        customAudioUri = videoOptions.customAudioUri,
                         onError = onError,
                         onDone = {
                             pickedStoryUri = null

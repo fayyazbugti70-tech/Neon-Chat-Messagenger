@@ -1038,6 +1038,268 @@ class ChatRepository(
         }
     }
 
+    suspend fun createGroupChat(
+        groupName: String,
+        memberUids: List<String>,
+        compressedAvatar: CompressedImageResult? = null,
+        disappearingSeconds: Long = 0L,
+        allowMembersEditInfo: Boolean = true,
+        allowMembersSendMessages: Boolean = true,
+        allowMembersAddMembers: Boolean = true,
+    ): Result<ChatThread> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
+        val cleanMembers = memberUids.filter { it.isNotBlank() && it != uid }.distinct()
+        if (cleanMembers.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Select at least 1 member for a group."))
+        }
+        val participants = (listOf(uid) + cleanMembers).distinct().take(50)
+        val safeUidSuffix = uid.replace(Regex("[^a-zA-Z0-9_-]"), "").take(8).ifBlank { "usr" }
+        val chatId = "grp_${System.currentTimeMillis()}_$safeUidSuffix"
+        val chatRef = db.collection("chats").document(chatId)
+        val cleanName = groupName.trim().take(80)
+        val safeDisappearing = disappearingSeconds.coerceIn(0L, 7_776_000L)
+        return try {
+            val nowTs = Timestamp.now()
+            val payload = mapOf(
+                "participantIds" to participants,
+                "threadType" to "GROUP",
+                "groupName" to cleanName,
+                "groupAvatarUrl" to "",
+                "groupAvatarMediaPath" to "",
+                "groupAvatarMediaVersion" to 0L,
+                "adminIds" to listOf(uid),
+                "createdBy" to uid,
+                "disappearingSeconds" to safeDisappearing,
+                "allowMembersEditInfo" to allowMembersEditInfo,
+                "allowMembersSendMessages" to allowMembersSendMessages,
+                "allowMembersAddMembers" to allowMembersAddMembers,
+                "unreadUids" to emptyList<String>(),
+                "lastMessageText" to "Group created",
+                "lastMessageSenderId" to uid,
+                "lastMessageStatus" to "sent",
+                "lastMessageAt" to FieldValue.serverTimestamp(),
+                "typingUid" to "",
+                "unreadBy" to "",
+                "unreadCount" to 0L,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            withTimeout(FIRESTORE_OP_TIMEOUT_MS) {
+                chatRef.set(payload).await()
+            }
+
+            var finalAvatarUrl = ""
+            var finalAvatarMediaPath = ""
+            var finalAvatarVersion = 0L
+            if (compressedAvatar != null) {
+                val cloudUrl = ImageCompressor.uploadToCloudinaryIfConfigured(compressedAvatar).getOrNull()
+                if (!cloudUrl.isNullOrBlank()) {
+                    finalAvatarUrl = cloudUrl
+                    finalAvatarVersion = 1L
+                } else {
+                    val mediaPath = "chats/$chatId/media/avatar_1"
+                    runCatching {
+                        withTimeout(FIRESTORE_OP_TIMEOUT_MS) {
+                            db.document(mediaPath).set(
+                                mapOf(
+                                    "ownerId" to uid,
+                                    "mimeType" to compressedAvatar.mimeType,
+                                    "base64Data" to compressedAvatar.base64,
+                                    "byteSize" to compressedAvatar.bytes.size.toLong(),
+                                    "mediaVersion" to 1L,
+                                    "updatedAt" to FieldValue.serverTimestamp(),
+                                )
+                            ).await()
+                        }
+                        finalAvatarMediaPath = mediaPath
+                        finalAvatarVersion = 1L
+                    }
+                }
+                if (finalAvatarVersion > 0L) {
+                    runCatching {
+                        withTimeout(FIRESTORE_OP_TIMEOUT_MS) {
+                            chatRef.update(
+                                mapOf(
+                                    "groupAvatarUrl" to finalAvatarUrl,
+                                    "groupAvatarMediaPath" to finalAvatarMediaPath,
+                                    "groupAvatarMediaVersion" to finalAvatarVersion,
+                                    "updatedAt" to FieldValue.serverTimestamp(),
+                                )
+                            ).await()
+                        }
+                    }
+                }
+            }
+
+            Result.success(
+                ChatThread(
+                    id = chatId,
+                    participantIds = participants,
+                    threadType = "GROUP",
+                    groupName = cleanName,
+                    groupAvatarUrl = finalAvatarUrl,
+                    groupAvatarMediaPath = finalAvatarMediaPath,
+                    groupAvatarMediaVersion = finalAvatarVersion,
+                    adminIds = listOf(uid),
+                    createdBy = uid,
+                    disappearingSeconds = safeDisappearing,
+                    allowMembersEditInfo = allowMembersEditInfo,
+                    allowMembersSendMessages = allowMembersSendMessages,
+                    allowMembersAddMembers = allowMembersAddMembers,
+                    unreadUids = emptyList(),
+                    lastMessageText = "Group created",
+                    lastMessageSenderId = uid,
+                    lastMessageStatus = "sent",
+                    lastMessageAt = nowTs,
+                    createdAt = nowTs,
+                    updatedAt = nowTs,
+                )
+            )
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(IllegalStateException("Timed out creating group. Check your internet and try again."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "chats/$chatId")
+            Result.failure(IllegalStateException("Could not create group right now. Please try again."))
+        }
+    }
+
+    suspend fun updateGroupInfo(
+        chatId: String,
+        groupName: String? = null,
+        disappearingSeconds: Long? = null,
+        compressedAvatar: CompressedImageResult? = null,
+        currentAvatarVersion: Long = 0L,
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
+        val path = "chats/$chatId"
+        return try {
+            val updates = mutableMapOf<String, Any>(
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (groupName != null) {
+                updates["groupName"] = groupName.trim().take(80)
+            }
+            if (disappearingSeconds != null) {
+                updates["disappearingSeconds"] = disappearingSeconds.coerceIn(0L, 7_776_000L)
+            }
+            if (compressedAvatar != null) {
+                val nextVer = (currentAvatarVersion + 1L).coerceAtLeast(1L)
+                val cloudUrl = ImageCompressor.uploadToCloudinaryIfConfigured(compressedAvatar).getOrNull()
+                if (!cloudUrl.isNullOrBlank()) {
+                    updates["groupAvatarUrl"] = cloudUrl
+                    updates["groupAvatarMediaPath"] = ""
+                    updates["groupAvatarMediaVersion"] = nextVer
+                } else {
+                    val mediaPath = "chats/$chatId/media/avatar_$nextVer"
+                    db.document(mediaPath).set(
+                        mapOf(
+                            "ownerId" to uid,
+                            "mimeType" to compressedAvatar.mimeType,
+                            "base64Data" to compressedAvatar.base64,
+                            "byteSize" to compressedAvatar.bytes.size.toLong(),
+                            "mediaVersion" to nextVer,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    ).await()
+                    updates["groupAvatarUrl"] = ""
+                    updates["groupAvatarMediaPath"] = mediaPath
+                    updates["groupAvatarMediaVersion"] = nextVer
+                }
+            }
+            db.document(path).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateGroupPermissions(
+        chatId: String,
+        allowMembersEditInfo: Boolean,
+        allowMembersSendMessages: Boolean,
+        allowMembersAddMembers: Boolean,
+        disappearingSeconds: Long,
+    ): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            requireUserId()
+            db.document(path).update(
+                mapOf(
+                    "allowMembersEditInfo" to allowMembersEditInfo,
+                    "allowMembersSendMessages" to allowMembersSendMessages,
+                    "allowMembersAddMembers" to allowMembersAddMembers,
+                    "disappearingSeconds" to disappearingSeconds.coerceIn(0L, 7_776_000L),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addGroupMembers(
+        chatId: String,
+        existingParticipantIds: List<String>,
+        newMemberUids: List<String>,
+    ): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            requireUserId()
+            val merged = (existingParticipantIds + newMemberUids.filter { it.isNotBlank() }).distinct().take(50)
+            db.document(path).update(
+                mapOf(
+                    "participantIds" to merged,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun leaveGroup(
+        chatId: String,
+        currentParticipantIds: List<String>,
+        currentAdminIds: List<String>,
+    ): Result<Unit> {
+        val path = "chats/$chatId"
+        return try {
+            val uid = requireUserId()
+            val remaining = currentParticipantIds.filter { it != uid }
+            if (remaining.isEmpty()) {
+                return Result.failure(IllegalStateException("Cannot leave as the only member. Delete chat instead."))
+            }
+            val remainingAdmins = currentAdminIds.filter { it in remaining }
+                .ifEmpty { listOf(remaining.first()) }
+            db.document(path).update(
+                mapOf(
+                    "participantIds" to remaining,
+                    "adminIds" to remainingAdmins,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun sendMessage(
         chatId: String,
         participantIds: List<String>,
@@ -1049,15 +1311,18 @@ class ChatRepository(
         replyToId: String = "",
         replyToText: String = "",
         replyToSenderName: String = "",
+        isGroup: Boolean = false,
+        disappearingSeconds: Long = 0L,
     ): Result<Unit> {
         var path = "chats/$chatId/messages"
         return try {
             val uid = requireUserId()
-            val partnerUid = participantIds.firstOrNull { it != uid }.orEmpty()
-            if (partnerUid.isNotBlank() && isBlockedBy(uid, partnerUid)) {
+            val effectiveIsGroup = isGroup || participantIds.size > 2
+            val partnerUid = if (effectiveIsGroup) "" else participantIds.firstOrNull { it != uid }.orEmpty()
+            if (!effectiveIsGroup && partnerUid.isNotBlank() && isBlockedBy(uid, partnerUid)) {
                 return Result.failure(IllegalStateException("You have been blocked"))
             }
-            if (partnerUid.isNotBlank() && isBlockedBetween(uid, partnerUid)) {
+            if (!effectiveIsGroup && partnerUid.isNotBlank() && isBlockedBetween(uid, partnerUid)) {
                 return Result.failure(IllegalStateException("Blocked: message, photo, or voice note cannot go through"))
             }
             val cleanText = text.trim().take(1500)
@@ -1094,6 +1359,11 @@ class ChatRepository(
             val msgRef = db.collection("chats").document(chatId).collection("messages").document(msgDocId)
             path = msgRef.path
             val msgType = if (compressedImage != null) "IMAGE" else "TEXT"
+            val expiresAtTs = if (disappearingSeconds > 0L) {
+                Timestamp(Date(System.currentTimeMillis() + disappearingSeconds * 1000L))
+            } else {
+                null
+            }
             val msgPayload = buildMap<String, Any> {
                 put("chatId", chatId)
                 put("senderId", uid)
@@ -1111,6 +1381,7 @@ class ChatRepository(
                 if (replyToId.isNotBlank()) put("replyToId", replyToId.take(128))
                 if (replyToText.isNotBlank()) put("replyToText", replyToText.take(300))
                 if (replyToSenderName.isNotBlank()) put("replyToSenderName", replyToSenderName.take(60))
+                if (expiresAtTs != null) put("expiresAt", expiresAtTs)
                 put("clientTempId", clientTempId)
                 put("status", "sent")
                 put("createdAt", FieldValue.serverTimestamp())
@@ -1123,18 +1394,22 @@ class ChatRepository(
                 else -> cleanText.ifBlank { "Photo" }.take(200)
             }
             path = "chats/$chatId"
-            db.collection("chats").document(chatId).update(
-                mapOf(
-                    "lastMessageText" to preview,
-                    "lastMessageSenderId" to uid,
-                    "lastMessageStatus" to "sent",
-                    "lastMessageAt" to FieldValue.serverTimestamp(),
-                    "typingUid" to "",
-                    "unreadBy" to partnerUid,
-                    "unreadCount" to FieldValue.increment(1),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                )
-            ).await()
+            val threadUpdates = buildMap<String, Any> {
+                put("lastMessageText", preview)
+                put("lastMessageSenderId", uid)
+                put("lastMessageStatus", "sent")
+                put("lastMessageAt", FieldValue.serverTimestamp())
+                put("typingUid", "")
+                if (effectiveIsGroup) {
+                    put("unreadBy", "")
+                    put("unreadUids", participantIds.filter { it != uid }.take(50))
+                } else {
+                    put("unreadBy", partnerUid)
+                }
+                put("unreadCount", FieldValue.increment(1))
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            db.collection("chats").document(chatId).update(threadUpdates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1188,14 +1463,23 @@ class ChatRepository(
         try {
             val isIncomingLast = chat.lastMessageSenderId.isNotBlank() && chat.lastMessageSenderId != uid
             val targetLastStatus = if (sendReadReceipt) "read" else "delivered"
-            val needsThreadUpdate = (chat.unreadBy == uid && chat.unreadCount > 0L) ||
+            val hasUnreadHere = chat.hasUnreadFor(uid)
+            val needsThreadUpdate = hasUnreadHere ||
                 (isIncomingLast && chat.lastMessageStatus != targetLastStatus &&
                     (sendReadReceipt || chat.lastMessageStatus != "read"))
             if (needsThreadUpdate) {
                 val threadUpdates = buildMap<String, Any> {
-                    if (chat.unreadBy == uid && chat.unreadCount > 0L) {
-                        put("unreadCount", 0L)
-                        put("unreadBy", "")
+                    if (hasUnreadHere) {
+                        if (chat.isGroup) {
+                            put("unreadUids", FieldValue.arrayRemove(uid))
+                            if (chat.unreadBy == uid) put("unreadBy", "")
+                            if (chat.unreadUids.none { it != uid }) {
+                                put("unreadCount", 0L)
+                            }
+                        } else {
+                            put("unreadCount", 0L)
+                            put("unreadBy", "")
+                        }
                     }
                     if (isIncomingLast && chat.lastMessageStatus != targetLastStatus &&
                         (sendReadReceipt || chat.lastMessageStatus != "read")
@@ -1265,15 +1549,18 @@ class ChatRepository(
         senderName: String,
         voice: RecordedVoiceResult,
         viewOnce: Boolean,
+        isGroup: Boolean = false,
+        disappearingSeconds: Long = 0L,
     ): Result<Unit> {
         var path = "chats/$chatId/media"
         return try {
             val uid = requireUserId()
-            val partnerUid = participantIds.firstOrNull { it != uid }.orEmpty()
-            if (partnerUid.isNotBlank() && isBlockedBy(uid, partnerUid)) {
+            val effectiveIsGroup = isGroup || participantIds.size > 2
+            val partnerUid = if (effectiveIsGroup) "" else participantIds.firstOrNull { it != uid }.orEmpty()
+            if (!effectiveIsGroup && partnerUid.isNotBlank() && isBlockedBy(uid, partnerUid)) {
                 return Result.failure(IllegalStateException("You have been blocked"))
             }
-            if (partnerUid.isNotBlank() && isBlockedBetween(uid, partnerUid)) {
+            if (!effectiveIsGroup && partnerUid.isNotBlank() && isBlockedBetween(uid, partnerUid)) {
                 return Result.failure(IllegalStateException("Blocked: message, photo, or voice note cannot go through"))
             }
             val mediaId = "aud_${clientTempId.replace(Regex("[^a-zA-Z0-9_-]"), "")}".take(64)
@@ -1293,6 +1580,11 @@ class ChatRepository(
             val msgDocId = "msg_${clientTempId.replace(Regex("[^a-zA-Z0-9_-]"), "")}".take(64)
             val msgRef = db.collection("chats").document(chatId).collection("messages").document(msgDocId)
             path = msgRef.path
+            val expiresAtTs = if (disappearingSeconds > 0L) {
+                Timestamp(Date(System.currentTimeMillis() + disappearingSeconds * 1000L))
+            } else {
+                null
+            }
             val payload = buildMap<String, Any> {
                 put("chatId", chatId)
                 put("senderId", uid)
@@ -1305,6 +1597,7 @@ class ChatRepository(
                 put("audioDurationSec", voice.durationSec.toLong())
                 put("viewOnce", viewOnce)
                 if (viewOnce) put("openedByReceiver", false)
+                if (expiresAtTs != null) put("expiresAt", expiresAtTs)
                 put("clientTempId", clientTempId)
                 put("status", "sent")
                 put("createdAt", FieldValue.serverTimestamp())
@@ -1314,18 +1607,22 @@ class ChatRepository(
             val durLabel = formatVoiceDuration(voice.durationSec)
             val voicePreview = if (viewOnce) "① 1-Seen Voice ($durLabel)" else "Voice message ($durLabel)"
             path = "chats/$chatId"
-            db.collection("chats").document(chatId).update(
-                mapOf(
-                    "lastMessageText" to voicePreview,
-                    "lastMessageSenderId" to uid,
-                    "lastMessageStatus" to "sent",
-                    "lastMessageAt" to FieldValue.serverTimestamp(),
-                    "typingUid" to "",
-                    "unreadBy" to partnerUid,
-                    "unreadCount" to FieldValue.increment(1),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                )
-            ).await()
+            val threadUpdates = buildMap<String, Any> {
+                put("lastMessageText", voicePreview)
+                put("lastMessageSenderId", uid)
+                put("lastMessageStatus", "sent")
+                put("lastMessageAt", FieldValue.serverTimestamp())
+                put("typingUid", "")
+                if (effectiveIsGroup) {
+                    put("unreadBy", "")
+                    put("unreadUids", participantIds.filter { it != uid }.take(50))
+                } else {
+                    put("unreadBy", partnerUid)
+                }
+                put("unreadCount", FieldValue.increment(1))
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            db.collection("chats").document(chatId).update(threadUpdates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1554,12 +1851,16 @@ class ChatRepository(
         }
     }
 
-    suspend fun markChatUnread(chatId: String): Result<Unit> {
+    suspend fun markChatUnread(chatId: String, isGroup: Boolean = false): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
         return try {
-            db.collection("chats").document(chatId).update(
-                mapOf("unreadBy" to uid, "unreadCount" to 1L, "updatedAt" to FieldValue.serverTimestamp())
-            ).await()
+            val updates = buildMap<String, Any> {
+                put("unreadBy", uid)
+                put("unreadCount", 1L)
+                if (isGroup) put("unreadUids", FieldValue.arrayUnion(uid))
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            db.collection("chats").document(chatId).update(updates).await()
             Result.success(Unit)
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, "chats/$chatId")

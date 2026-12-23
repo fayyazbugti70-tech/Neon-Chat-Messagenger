@@ -220,6 +220,7 @@ fun ChatsScreen(
     var viewingStorySession by remember { mutableIntStateOf(0) }
     var quickPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var showHeaderReportPicker by remember { mutableStateOf(false) }
+    var showNewGroupDialog by remember { mutableStateOf(false) }
 
     val openAvatarStoryOrProfile: (UserProfile) -> Unit = { target ->
         val userStories = activeStoriesByAuthor[target.resolvedUid].orEmpty()
@@ -258,7 +259,10 @@ fun ChatsScreen(
 
     val allThreads = (chatsState as? UiState.Success)?.data.orEmpty()
     val selectedPartnerIds = remember(selectedChatIds, allThreads) {
-        allThreads.filter { it.id in selectedChatIds }.map { it.partnerUid(viewModel.currentUserId) }
+        allThreads
+            .filter { it.id in selectedChatIds && !it.isGroup }
+            .map { it.partnerUid(viewModel.currentUserId) }
+            .filter { it.isNotBlank() }
     }
 
     val matchingUsers = remember(liveProfiles, searchQuery, viewModel.currentUserId, iBlockedUids) {
@@ -370,8 +374,7 @@ fun ChatsScreen(
                                             showSelectionPopup = false
                                             val chatId = selectedChatIds.first()
                                             val thread = allThreads.firstOrNull { it.id == chatId }
-                                            val partner = thread?.let { liveProfiles[it.partnerUid(viewModel.currentUserId)] }
-                                            val label = partner?.displayName?.ifBlank { "@${partner.username}" } ?: "NeonChat"
+                                            val label = thread?.resolvedTitle(liveProfiles, viewModel.currentUserId) ?: "NeonChat"
                                             requestPinnedChatShortcut(context, chatId, label) { msg ->
                                                 viewModel.showToast(msg)
                                             }
@@ -459,16 +462,18 @@ fun ChatsScreen(
                                         selectedChatIds = emptySet()
                                     },
                                 )
-                                val allSelectedBlockedByMe = selectedPartnerIds.isNotEmpty() && selectedPartnerIds.all { it in iBlockedUids }
-                                DropdownMenuItem(
-                                    text = { Text(if (allSelectedBlockedByMe) "Unblock" else "Block") },
-                                    colors = dangerColors,
-                                    onClick = {
-                                        showSelectionPopup = false
-                                        viewModel.setBlockStateForMany(selectedPartnerIds, !allSelectedBlockedByMe)
-                                        selectedChatIds = emptySet()
-                                    },
-                                )
+                                if (selectedPartnerIds.isNotEmpty()) {
+                                    val allSelectedBlockedByMe = selectedPartnerIds.all { it in iBlockedUids }
+                                    DropdownMenuItem(
+                                        text = { Text(if (allSelectedBlockedByMe) "Unblock" else "Block") },
+                                        colors = dangerColors,
+                                        onClick = {
+                                            showSelectionPopup = false
+                                            viewModel.setBlockStateForMany(selectedPartnerIds, !allSelectedBlockedByMe)
+                                            selectedChatIds = emptySet()
+                                        },
+                                    )
+                                }
                                 if (selectedPartnerIds.isNotEmpty()) {
                                     DropdownMenuItem(
                                         text = {
@@ -579,6 +584,12 @@ fun ChatsScreen(
                                         text = { Text("New Chat") },
                                         colors = whiteItemColors,
                                         onClick = { showMenu = false; showAddUsernamePopup = true; popupStatusMsg = null },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("New group") },
+                                        colors = whiteItemColors,
+                                        modifier = Modifier.testTag("chats_menu_new_group"),
+                                        onClick = { showMenu = false; showNewGroupDialog = true },
                                     )
                                     DropdownMenuItem(
                                         text = { Text("Starred Messages") },
@@ -830,17 +841,36 @@ fun ChatsScreen(
                                 val q = searchQuery.trim().removePrefix("@").lowercase()
                                 val filteredChats = state.data
                                     .filter { thread ->
+                                        val isGroup = thread.isGroup
                                         val partnerUid = thread.partnerUid(viewModel.currentUserId)
-                                        val partner = liveProfiles[partnerUid]
-                                        val isBlocked = partnerUid in mutualBlockedUids
-                                        val matchesSearch = q.isEmpty() ||
+                                        val partner = if (isGroup) null else liveProfiles[partnerUid]
+                                        val isBlocked = !isGroup && partnerUid in mutualBlockedUids
+                                        val matchesSearch = if (q.isEmpty()) {
+                                            true
+                                        } else if (isGroup) {
+                                            thread.resolvedTitle(liveProfiles, viewModel.currentUserId).lowercase().contains(q) ||
+                                                thread.lastMessageText.lowercase().contains(q) ||
+                                                thread.participantIds.any { mUid ->
+                                                    val mp = liveProfiles[mUid]
+                                                    mp?.displayName?.lowercase()?.contains(q) == true ||
+                                                        mp?.usernameLower?.contains(q) == true
+                                                }
+                                        } else {
                                             partner?.displayName?.lowercase()?.contains(q) == true ||
-                                            partner?.usernameLower?.contains(q) == true ||
-                                            thread.lastMessageText.lowercase().contains(q)
+                                                partner?.usernameLower?.contains(q) == true ||
+                                                thread.lastMessageText.lowercase().contains(q)
+                                        }
                                         val matchesTab = when (selectedFilter) {
                                             ChatFilter.ALL -> true
-                                            ChatFilter.UNREAD -> thread.unreadBy == viewModel.currentUserId && thread.unreadCount > 0L
-                                            ChatFilter.ONLINE -> !isBlocked && partner?.isOnlineVisibleTo(viewModel.currentUserId, isAdminViewer = false) == true
+                                            ChatFilter.UNREAD -> thread.hasUnreadFor(viewModel.currentUserId)
+                                            ChatFilter.ONLINE -> if (isGroup) {
+                                                thread.participantIds.any { mUid ->
+                                                    mUid != viewModel.currentUserId &&
+                                                        liveProfiles[mUid]?.isOnlineVisibleTo(viewModel.currentUserId, isAdminViewer = false) == true
+                                                }
+                                            } else {
+                                                !isBlocked && partner?.isOnlineVisibleTo(viewModel.currentUserId, isAdminViewer = false) == true
+                                            }
                                             ChatFilter.FAVS -> thread.id in prefs.favouriteChatIds
                                             ChatFilter.LIST -> thread.id in prefs.inListChatIds
                                         }
@@ -873,18 +903,20 @@ fun ChatsScreen(
                                     }
                                 } else {
                                     items(filteredChats, key = { it.id }) { thread ->
+                                        val isGroup = thread.isGroup
                                         val partnerUid = thread.partnerUid(viewModel.currentUserId)
-                                        val partner = liveProfiles[partnerUid]
-                                        val isBlockedByPartner = isUserBlockedBy(viewModel.currentUserId, partnerUid, blockedByMap)
-                                        val iBlockedPartner = partnerUid in iBlockedUids
+                                        val partner = if (isGroup) null else liveProfiles[partnerUid]
+                                        val isBlockedByPartner = !isGroup && isUserBlockedBy(viewModel.currentUserId, partnerUid, blockedByMap)
+                                        val iBlockedPartner = !isGroup && partnerUid in iBlockedUids
                                         val isBlocked = isBlockedByPartner || iBlockedPartner
-                                        val partnerStories = activeStoriesByAuthor[partnerUid].orEmpty()
+                                        val partnerStories = if (isGroup) emptyList() else activeStoriesByAuthor[partnerUid].orEmpty()
                                         val hasActiveStory = !isBlocked && partnerStories.isNotEmpty()
                                         val allStoriesSeen = hasActiveStory && partnerStories.all { it.id in seenStoryIds }
                                         ChatThreadRow(
                                             db = viewModel.repository.db,
                                             thread = thread,
                                             partner = partner,
+                                            allProfiles = liveProfiles,
                                             myUid = viewModel.currentUserId,
                                             myReadReceiptsEnabled = myReadReceipts,
                                             isDark = isDark,
@@ -915,6 +947,8 @@ fun ChatsScreen(
                                             onAvatarClick = {
                                                 if (inSelectionMode) {
                                                     selectedChatIds = if (thread.id in selectedChatIds) selectedChatIds - thread.id else selectedChatIds + thread.id
+                                                } else if (isGroup) {
+                                                    onOpenChat(thread.id)
                                                 } else if (partner != null) {
                                                     openAvatarStoryOrProfile(partner)
                                                 }
@@ -1208,7 +1242,7 @@ fun ChatsScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     val quickThreads = allThreads.filter {
-                        it.partnerUid(viewModel.currentUserId) !in mutualBlockedUids
+                        it.isGroup || it.partnerUid(viewModel.currentUserId) !in mutualBlockedUids
                     }
                     if (quickThreads.isNotEmpty()) {
                         Text(
@@ -1221,7 +1255,8 @@ fun ChatsScreen(
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             items(quickThreads.take(8), key = { "qp_${it.id}" }) { thread ->
-                                val partner = liveProfiles[thread.partnerUid(viewModel.currentUserId)]
+                                val partner = if (thread.isGroup) null else liveProfiles[thread.partnerUid(viewModel.currentUserId)]
+                                val rowLabel = thread.resolvedTitle(liveProfiles, viewModel.currentUserId)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1234,17 +1269,26 @@ fun ChatsScreen(
                                         .padding(horizontal = 8.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    LiveUserAvatar(
-                                        db = viewModel.repository.db,
-                                        profile = partner,
-                                        fallbackName = partner?.displayName ?: "User",
-                                        size = 34.dp,
-                                        viewerUid = viewModel.currentUserId,
-                                        isAdminViewer = false,
-                                    )
+                                    if (thread.isGroup) {
+                                        GroupAvatarBadge(
+                                            db = viewModel.repository.db,
+                                            thread = thread,
+                                            title = rowLabel,
+                                            size = 34.dp,
+                                        )
+                                    } else {
+                                        LiveUserAvatar(
+                                            db = viewModel.repository.db,
+                                            profile = partner,
+                                            fallbackName = rowLabel,
+                                            size = 34.dp,
+                                            viewerUid = viewModel.currentUserId,
+                                            isAdminViewer = false,
+                                        )
+                                    }
                                     Spacer(Modifier.width(10.dp))
                                     Text(
-                                        partner?.displayName?.ifBlank { "@${partner.username}" } ?: "NeonChat User",
+                                        rowLabel,
                                         style = MaterialTheme.typography.bodyMedium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -1553,7 +1597,9 @@ fun ChatsScreen(
 
     if (showHeaderReportPicker) {
         val reportableUsers = remember(allThreads, directoryUsers, liveProfiles, viewModel.currentUserId) {
-            val fromThreads = allThreads.mapNotNull { liveProfiles[it.partnerUid(viewModel.currentUserId)] }
+            val fromThreads = allThreads
+                .filterNot { it.isGroup }
+                .mapNotNull { liveProfiles[it.partnerUid(viewModel.currentUserId)] }
             (fromThreads + directoryUsers)
                 .filter { it.resolvedUid.isNotBlank() && it.resolvedUid != viewModel.currentUserId }
                 .distinctBy { it.resolvedUid }
@@ -1648,6 +1694,55 @@ fun ChatsScreen(
         }
     }
 
+    if (showNewGroupDialog) {
+        val groupCandidates = remember(liveProfiles, allThreads, viewModel.currentUserId, iBlockedUids) {
+            liveProfiles.values
+                .filter {
+                    !it.isBanned &&
+                        it.resolvedUid.isNotBlank() &&
+                        it.resolvedUid != viewModel.currentUserId &&
+                        it.resolvedUid !in iBlockedUids &&
+                        (it.displayName.isNotBlank() || it.username.isNotBlank())
+                }
+                .sortedWith(
+                    compareByDescending<UserProfile> { prof ->
+                        allThreads.any { !it.isGroup && prof.resolvedUid in it.participantIds }
+                    }.thenBy { it.displayName.ifBlank { it.username }.lowercase() }
+                )
+        }
+        NewGroupFlowDialog(
+            db = viewModel.repository.db,
+            currentUserId = viewModel.currentUserId,
+            allUsers = groupCandidates,
+            existingGroups = allThreads.filter { it.isGroup },
+            liveProfiles = liveProfiles,
+            onOpenExistingGroup = { chatId ->
+                showNewGroupDialog = false
+                onOpenChat(chatId)
+            },
+            onCreateGroup = { groupName, memberUids, avatarUri, disappearingSeconds, allowEditInfo, allowSendMsgs, allowAddMembers, onErr, onDone ->
+                viewModel.createGroupChat(
+                    groupName = groupName,
+                    memberUids = memberUids,
+                    avatarUri = avatarUri,
+                    disappearingSeconds = disappearingSeconds,
+                    allowMembersEditInfo = allowEditInfo,
+                    allowMembersSendMessages = allowSendMsgs,
+                    allowMembersAddMembers = allowAddMembers,
+                    onError = onErr,
+                    onCreated = { createdId ->
+                        onDone(createdId)
+                        selectedFilter = ChatFilter.ALL
+                        searchQuery = ""
+                        showSearch = false
+                        onOpenChat(createdId)
+                    },
+                )
+            },
+            onDismiss = { showNewGroupDialog = false },
+        )
+    }
+
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1656,6 +1751,7 @@ private fun ChatThreadRow(
     db: com.google.firebase.firestore.FirebaseFirestore,
     thread: ChatThread,
     partner: UserProfile?,
+    allProfiles: Map<String, UserProfile> = emptyMap(),
     myUid: String,
     myReadReceiptsEnabled: Boolean,
     isDark: Boolean,
@@ -1675,18 +1771,19 @@ private fun ChatThreadRow(
     onLongClick: () -> Unit,
     onAvatarClick: () -> Unit = {},
 ) {
+    val isGroup = thread.isGroup
     val isTyping = !isBlocked && thread.typingUid.isNotBlank() && thread.typingUid != myUid
-    val hasUnread = thread.unreadBy == myUid && thread.unreadCount > 0L
+    val hasUnread = thread.hasUnreadFor(myUid)
     val isOutgoing = thread.lastMessageSenderId == myUid && thread.lastMessageText.isNotBlank()
     val isDeletedPreview = thread.lastMessageText.contains("deleted this message", ignoreCase = true) ||
         thread.lastMessageText.startsWith("⊘")
-    val partnerName = partner?.displayName?.ifBlank { "@${partner.username}" } ?: "NeonChat User"
+    val partnerName = thread.resolvedTitle(allProfiles, myUid)
     val rowBg = when {
         isSelected && !isDark -> Color(0xFFD9FDD3)
         isSelected && isDark -> Color(0xFF0E3D31)
         else -> Color.Transparent
     }
-    val canShowOnlineDot = !isSelected && !isBlocked && partner?.isOnlineVisibleTo(myUid) == true
+    val canShowOnlineDot = !isGroup && !isSelected && !isBlocked && partner?.isOnlineVisibleTo(myUid) == true
 
     Row(
         modifier = Modifier
@@ -1705,7 +1802,14 @@ private fun ChatThreadRow(
                 .testTag("chat_avatar_${thread.id}"),
             contentAlignment = Alignment.Center,
         ) {
-            if (hasActiveStory) {
+            if (isGroup) {
+                GroupAvatarBadge(
+                    db = db,
+                    thread = thread,
+                    title = partnerName,
+                    size = 54.dp,
+                )
+            } else if (hasActiveStory) {
                 StoryRainbowRing(
                     size = 58.dp,
                     strokeWidth = 2.6.dp,
@@ -1792,7 +1896,7 @@ private fun ChatThreadRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (!iBlockedPartner && partner?.verified == true) {
+                    if (!isGroup && !iBlockedPartner && partner?.verified == true) {
                         Spacer(Modifier.width(5.dp))
                         BlueTickBadge(size = 15.dp)
                     }
@@ -1841,8 +1945,11 @@ private fun ChatThreadRow(
                         )
                     }
                     isTyping -> {
+                        val typerName = if (isGroup) {
+                            allProfiles[thread.typingUid]?.displayName?.ifBlank { "Someone" } ?: "Someone"
+                        } else ""
                         Text(
-                            text = "typing…",
+                            text = if (isGroup) "$typerName is typing…" else "typing…",
                             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
                             color = Color(0xFF0066FF),
                             maxLines = 1,
@@ -1868,9 +1975,9 @@ private fun ChatThreadRow(
                     }
                     isOutgoing -> {
                         val rawStatus = thread.lastMessageStatus.ifBlank {
-                            if (thread.unreadBy.isBlank() && thread.unreadCount == 0L) "read" else "sent"
+                            if (thread.unreadBy.isBlank() && thread.unreadCount == 0L && thread.unreadUids.isEmpty()) "read" else "sent"
                         }
-                        val effectiveStatus = if (rawStatus == "read" && (!myReadReceiptsEnabled || partner?.readReceiptsEnabled == false)) {
+                        val effectiveStatus = if (!isGroup && rawStatus == "read" && (!myReadReceiptsEnabled || partner?.readReceiptsEnabled == false)) {
                             "delivered"
                         } else {
                             rawStatus
@@ -1889,8 +1996,13 @@ private fun ChatThreadRow(
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(Modifier.width(5.dp))
+                        val outPreview = if (isGroup && thread.lastMessageText != "Group created") {
+                            "You: ${thread.lastMessageText}"
+                        } else {
+                            thread.lastMessageText
+                        }
                         Text(
-                            text = thread.lastMessageText,
+                            text = outPreview,
                             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -1899,8 +2011,16 @@ private fun ChatThreadRow(
                         )
                     }
                     thread.lastMessageText.isNotBlank() -> {
+                        val inPreview = if (isGroup && thread.lastMessageSenderId.isNotBlank() && thread.lastMessageText != "Group created") {
+                            val senderTitle = allProfiles[thread.lastMessageSenderId]?.displayName?.ifBlank {
+                                allProfiles[thread.lastMessageSenderId]?.username?.let { "@$it" }
+                            } ?: "Member"
+                            "$senderTitle: ${thread.lastMessageText}"
+                        } else {
+                            thread.lastMessageText
+                        }
                         Text(
-                            text = thread.lastMessageText,
+                            text = inPreview,
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontSize = 13.5.sp,
                                 fontWeight = if (hasUnread) FontWeight.SemiBold else FontWeight.Normal,
@@ -1908,6 +2028,15 @@ private fun ChatThreadRow(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    isGroup -> {
+                        Text(
+                            text = "${thread.participantIds.size} members",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -1956,7 +2085,7 @@ private fun ChatThreadRow(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            thread.unreadCount.coerceAtMost(99).toString(),
+                            thread.unreadCount.coerceAtLeast(1L).coerceAtMost(99).toString(),
                             color = Color.White,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 11.sp),
                         )

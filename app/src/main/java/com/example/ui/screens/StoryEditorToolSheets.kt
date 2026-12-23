@@ -836,7 +836,10 @@ fun StoryStickerPickerSheet(
 @Composable
 fun StoryMusicPickerSheet(
     selectedTrack: StoryMusicTrack?,
+    customAudioName: String?,
+    onPickDeviceAudio: () -> Unit,
     onSelectTrack: (StoryMusicTrack?) -> Unit,
+    onClearAllAudio: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     Box(
@@ -861,8 +864,8 @@ fun StoryMusicPickerSheet(
                 ) {
                     Text("Add Music", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (selectedTrack != null) {
-                            TextButton(onClick = { onSelectTrack(null) }) {
+                        if (selectedTrack != null || !customAudioName.isNullOrBlank()) {
+                            TextButton(onClick = onClearAllAudio) {
                                 Text("Clear", color = Color(0xFFF87171))
                             }
                         }
@@ -872,9 +875,52 @@ fun StoryMusicPickerSheet(
                     }
                 }
                 Spacer(Modifier.height(6.dp))
-                LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF16A34A).copy(alpha = 0.2f),
+                    border = BorderStroke(1.dp, Color(0xFF22C55E).copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onPickDeviceAudio)
+                        .testTag("story_music_pick_gallery"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xFF22C55E),
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.MusicNote, contentDescription = null, tint = Color.Black, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Choose Song or Audio from Device",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = customAudioName?.let { "Playing: $it" } ?: "Pick audio or video sound from gallery",
+                                color = if (customAudioName != null) Color(0xFF86EFAC) else Color(0xFF94A3B8),
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
                     items(StoryDefaultMusicTracks, key = { it.id }) { track ->
-                        val active = track.id == selectedTrack?.id
+                        val active = track.id == selectedTrack?.id && customAudioName.isNullOrBlank()
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

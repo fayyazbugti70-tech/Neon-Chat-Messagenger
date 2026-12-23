@@ -996,6 +996,10 @@ internal fun NeonTextureVideoPlayer(
     isPaused: Boolean,
     isMuted: Boolean,
     modifier: Modifier = Modifier,
+    trimStartMs: Long = 0L,
+    trimEndMs: Long = Long.MAX_VALUE,
+    seekTrigger: Pair<Long, Int>? = null,
+    onLoopReset: () -> Unit = {},
     onPrepared: () -> Unit = {},
     onDurationReady: (Int) -> Unit = {},
     onError: () -> Unit = {},
@@ -1010,6 +1014,9 @@ internal fun NeonTextureVideoPlayer(
     val currentOnDurationReady by androidx.compose.runtime.rememberUpdatedState(onDurationReady)
     val currentOnError by androidx.compose.runtime.rememberUpdatedState(onError)
     val currentOnCompleted by androidx.compose.runtime.rememberUpdatedState(onCompleted)
+    val currentTrimStartMs by androidx.compose.runtime.rememberUpdatedState(trimStartMs)
+    val currentTrimEndMs by androidx.compose.runtime.rememberUpdatedState(trimEndMs)
+    val currentOnLoopReset by androidx.compose.runtime.rememberUpdatedState(onLoopReset)
 
     var thumbnail by remember(videoUri) { mutableStateOf<Bitmap?>(null) }
     var firstFrameRendered by remember(videoUri) { mutableStateOf(false) }
@@ -1020,6 +1027,15 @@ internal fun NeonTextureVideoPlayer(
     var videoW by remember(videoUri) { mutableIntStateOf(0) }
     var videoH by remember(videoUri) { mutableIntStateOf(0) }
     var textureRef by remember(videoUri) { mutableStateOf<TextureView?>(null) }
+
+    fun seekCompat(mp: MediaPlayer, targetMs: Long) {
+        val clamped = targetMs.coerceAtLeast(0L)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            mp.seekTo(clamped, MediaPlayer.SEEK_CLOSEST)
+        } else {
+            mp.seekTo(clamped.toInt())
+        }
+    }
 
     fun releasePlayerSafely() {
         isReleased = true
@@ -1114,8 +1130,43 @@ internal fun NeonTextureVideoPlayer(
         if (isReleased || !isPrepared) return@LaunchedEffect
         val mp = playerRef ?: return@LaunchedEffect
         runCatching {
-            if (isPaused && mp.isPlaying) mp.pause()
-            else if (!isPaused && !mp.isPlaying) mp.start()
+            if (isPaused && mp.isPlaying) {
+                mp.pause()
+            } else if (!isPaused && !mp.isPlaying) {
+                val pos = mp.currentPosition.toLong()
+                if (pos < currentTrimStartMs || pos >= currentTrimEndMs) {
+                    seekCompat(mp, currentTrimStartMs)
+                }
+                mp.start()
+            }
+        }
+    }
+
+    LaunchedEffect(seekTrigger, playerRef, isPrepared, isReleased) {
+        val req = seekTrigger ?: return@LaunchedEffect
+        if (isReleased || !isPrepared) return@LaunchedEffect
+        val mp = playerRef ?: return@LaunchedEffect
+        runCatching { seekCompat(mp, req.first) }
+    }
+
+    // Loop strictly within [trimStartMs .. trimEndMs] while playing
+    LaunchedEffect(isPaused, isPrepared, isReleased, playerRef) {
+        if (isReleased || !isPrepared || isPaused) return@LaunchedEffect
+        while (!isReleased && isPrepared && !currentIsPaused) {
+            val mp = playerRef ?: break
+            runCatching {
+                val totalMs = mp.duration.toLong()
+                val startMs = currentTrimStartMs.coerceAtLeast(0L)
+                val endMs = if (totalMs > 0L) currentTrimEndMs.coerceAtMost(totalMs) else currentTrimEndMs
+                if (endMs > startMs + 200L) {
+                    val cur = mp.currentPosition.toLong()
+                    if (cur >= endMs || cur < startMs - 250L) {
+                        seekCompat(mp, startMs)
+                        currentOnLoopReset()
+                    }
+                }
+            }
+            delay(80L)
         }
     }
 

@@ -206,6 +206,8 @@ fun ChatRoomScreen(
     var reportMessageTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showPrivacyNoticeDialog by remember { mutableStateOf(false) }
+    var showGroupInfoDialog by remember { mutableStateOf(false) }
+    var showLeaveGroupDialog by remember { mutableStateOf(false) }
 
     val speechLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -293,10 +295,15 @@ fun ChatRoomScreen(
     ) { uri -> if (uri != null) pendingPhotoUri = uri }
 
     val currentChat = (chatsState as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
-    val partnerId = currentChat?.partnerUid(viewModel.currentUserId)
+    val isGroup = currentChat?.isGroup == true
+    val partnerId = if (isGroup) null else currentChat?.partnerUid(viewModel.currentUserId)?.takeIf { it.isNotBlank() }
     var presenceNowMs by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(partnerId) {
-        if (!partnerId.isNullOrBlank()) {
+    LaunchedEffect(partnerId, isGroup, currentChat?.participantIds) {
+        if (isGroup) {
+            currentChat?.participantIds
+                ?.filter { it.isNotBlank() && it != viewModel.currentUserId }
+                ?.forEach { viewModel.ensureProfileSynced(it) }
+        } else if (!partnerId.isNullOrBlank()) {
             viewModel.ensureProfileSynced(partnerId)
             while (true) {
                 delay(15_000L)
@@ -307,13 +314,18 @@ fun ChatRoomScreen(
     val blockedByMap by viewModel.blockedByMap.collectAsStateWithLifecycle()
     val partner = partnerId?.let { liveProfiles[it] }
     val partnerName = partner?.displayName?.ifBlank { "@${partner.username}" } ?: "NeonChat"
-    val iBlocked = partnerId != null && partnerId in iBlockedUids
-    val theyBlocked = partnerId != null && isUserBlockedBy(viewModel.currentUserId, partnerId, blockedByMap)
+    val chatTitle = currentChat?.resolvedTitle(liveProfiles, viewModel.currentUserId) ?: partnerName
+    val iBlocked = !isGroup && partnerId != null && partnerId in iBlockedUids
+    val theyBlocked = !isGroup && partnerId != null && isUserBlockedBy(viewModel.currentUserId, partnerId, blockedByMap)
     val isBlockedEitherWay = iBlocked || theyBlocked
-    val isPartnerTyping = !isBlockedEitherWay &&
-        (currentChat?.typingUid?.let { it.isNotBlank() && it != viewModel.currentUserId } == true)
+    val isReadOnlyGroup = isGroup && currentChat?.allowMembersSendMessages == false && currentChat.isAdmin(viewModel.currentUserId) == false
+    val typingUid = currentChat?.typingUid?.takeIf { it.isNotBlank() && it != viewModel.currentUserId }
+    val isPartnerTyping = !isBlockedEitherWay && typingUid != null
+    val typerName = typingUid?.let { uid ->
+        liveProfiles[uid]?.displayName?.ifBlank { "@${liveProfiles[uid]?.username}" }
+    }.orEmpty()
     val myReadReceipts = (myProfileState as? UiState.Success)?.data?.readReceiptsEnabled != false
-    val receiptsActive = myReadReceipts && (partner?.readReceiptsEnabled != false)
+    val receiptsActive = if (isGroup) myReadReceipts else (myReadReceipts && (partner?.readReceiptsEnabled != false))
 
     LaunchedEffect(theyBlocked) {
         if (theyBlocked) {
@@ -322,8 +334,8 @@ fun ChatRoomScreen(
         }
     }
 
-    LaunchedEffect(isBlockedEitherWay) {
-        if (isBlockedEitherWay) {
+    LaunchedEffect(isBlockedEitherWay, isReadOnlyGroup) {
+        if (isBlockedEitherWay || isReadOnlyGroup) {
             pendingPhotoUri = null
             replyingToMessage = null
             showEmojiStrip = false
@@ -343,8 +355,8 @@ fun ChatRoomScreen(
         viewModel.markChatRead(chat, list)
     }
 
-    LaunchedEffect(draft, chatId, isBlockedEitherWay) {
-        if (!isBlockedEitherWay && draft.isNotBlank()) {
+    LaunchedEffect(draft, chatId, isBlockedEitherWay, isReadOnlyGroup) {
+        if (!isBlockedEitherWay && !isReadOnlyGroup && draft.isNotBlank()) {
             viewModel.setTyping(chatId, true)
             delay(2500)
             viewModel.setTyping(chatId, false)
@@ -569,35 +581,63 @@ fun ChatRoomScreen(
                     title = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.testTag("chat_clean_header"),
+                            modifier = Modifier
+                                .then(
+                                    if (isGroup && currentChat != null) {
+                                        Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { showGroupInfoDialog = true }
+                                            .padding(vertical = 2.dp, horizontal = 2.dp)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .testTag("chat_clean_header"),
                         ) {
-                            LiveUserAvatar(
-                                db = viewModel.repository.db,
-                                profile = partner,
-                                fallbackName = partnerName,
-                                size = 40.dp,
-                                showOnlineDot = !isBlockedEitherWay,
-                                viewerUid = viewModel.currentUserId,
-                                isAdminViewer = false,
-                                isMutualBlocked = iBlocked,
-                            )
+                            if (isGroup && currentChat != null) {
+                                GroupAvatarBadge(
+                                    db = viewModel.repository.db,
+                                    thread = currentChat,
+                                    title = chatTitle,
+                                    size = 40.dp,
+                                )
+                            } else {
+                                LiveUserAvatar(
+                                    db = viewModel.repository.db,
+                                    profile = partner,
+                                    fallbackName = partnerName,
+                                    size = 40.dp,
+                                    showOnlineDot = !isBlockedEitherWay,
+                                    viewerUid = viewModel.currentUserId,
+                                    isAdminViewer = false,
+                                    isMutualBlocked = iBlocked,
+                                )
+                            }
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(partnerName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (!iBlocked && partner?.verified == true) {
+                                    Text(chatTitle, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (!isGroup && !iBlocked && partner?.verified == true) {
                                         Spacer(modifier = Modifier.width(5.dp))
                                         BlueTickBadge(size = 15.dp)
                                     }
                                 }
-                                val partnerOnlineVisible = !isBlockedEitherWay && (
+                                val partnerOnlineVisible = !isGroup && !isBlockedEitherWay && (
                                     partner?.isOnlineVisibleTo(
                                         viewerUid = viewModel.currentUserId,
                                         isAdminViewer = false,
                                         nowMs = presenceNowMs,
                                     ) == true
                                 )
+                                val disappearingSec = currentChat?.disappearingSeconds ?: 0L
                                 val sub = when {
+                                    isGroup && isPartnerTyping -> if (typerName.isNotBlank()) "$typerName is typing…" else "typing…"
+                                    isGroup -> buildString {
+                                        append("${currentChat?.participantIds?.size ?: 0} members")
+                                        if (disappearingSec > 0L) {
+                                            append(" · ${disappearingDurationLabel(disappearingSec)}")
+                                        }
+                                    }
                                     theyBlocked -> "You have been blocked"
                                     iBlocked -> "Blocked"
                                     isPartnerTyping -> "typing…"
@@ -609,6 +649,7 @@ fun ChatRoomScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (isPartnerTyping || partnerOnlineVisible) WhatsAppGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -619,8 +660,34 @@ fun ChatRoomScreen(
                                 Icon(Icons.Filled.MoreVert, contentDescription = "Chat options")
                             }
                             DropdownMenu(expanded = showOverflowMenu, onDismissRequest = { showOverflowMenu = false }) {
+                                if (isGroup && currentChat != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Group info") },
+                                        modifier = Modifier.testTag("chat_room_group_info"),
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showGroupInfoDialog = true
+                                        },
+                                    )
+                                }
                                 DropdownMenuItem(text = { Text("Verify security code") }, onClick = { showOverflowMenu = false; showVerifyCodeDialog = true })
                                 DropdownMenuItem(text = { Text("Clear chat") }, onClick = { showOverflowMenu = false; viewModel.clearChats(listOf(chatId)) })
+                                if (isGroup && currentChat != null && currentChat.participantIds.size > 1) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Leave group",
+                                                color = DangerRed,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("chat_room_leave_group"),
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showLeaveGroupDialog = true
+                                        },
+                                    )
+                                }
                                 if (partnerId != null) {
                                     DropdownMenuItem(
                                         text = { Text(if (iBlocked) "Unblock" else "Block") },
@@ -701,6 +768,38 @@ fun ChatRoomScreen(
                         )
                     }
                 }
+            } else if (isReadOnlyGroup) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .testTag("chat_readonly_group_bar"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            Icons.Filled.Lock,
+                            contentDescription = "Admins only",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Only admins can send messages",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
             } else if (isRecording) {
                 VoiceRecorderDock(
                     durationSec = recordSeconds,
@@ -767,7 +866,12 @@ fun ChatRoomScreen(
                     AnimatedVisibility(visible = replyingToMessage != null) {
                         val replyTarget = replyingToMessage
                         if (replyTarget != null) {
-                            val replySender = if (replyTarget.senderId == viewModel.currentUserId) "You" else partnerName
+                            val replySender = if (replyTarget.senderId == viewModel.currentUserId) {
+                                "You"
+                            } else {
+                                liveProfiles[replyTarget.senderId]?.displayName?.ifBlank { "@${liveProfiles[replyTarget.senderId]?.username}" }
+                                    ?: replyTarget.senderName.ifBlank { if (isGroup) "Member" else partnerName }
+                            }
                             Surface(
                                 color = MaterialTheme.colorScheme.surface,
                                 shadowElevation = 3.dp,
@@ -971,7 +1075,12 @@ fun ChatRoomScreen(
                                         val isOnce = oneSeenEnabled
                                         val replyTarget = replyingToMessage
                                         val replySender = replyTarget?.let {
-                                            if (it.senderId == viewModel.currentUserId) "You" else partnerName
+                                            if (it.senderId == viewModel.currentUserId) {
+                                                "You"
+                                            } else {
+                                                liveProfiles[it.senderId]?.displayName?.ifBlank { "@${liveProfiles[it.senderId]?.username}" }
+                                                    ?: it.senderName.ifBlank { if (isGroup) "Member" else partnerName }
+                                            }
                                         }.orEmpty()
                                         draft = ""
                                         oneSeenEnabled = false
@@ -1143,7 +1252,11 @@ fun ChatRoomScreen(
                                         Icon(Icons.Filled.Lock, contentDescription = null, tint = if (isDark) Color(0xFFFDE68A) else Color(0xFF5D4D28), modifier = Modifier.size(14.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = "Messages sync privately between participants. Tap 1 for View-Once. Learn more",
+                                            text = if (isGroup) {
+                                                "Group messages sync privately to group members. Tap 1 for View-Once. Learn more"
+                                            } else {
+                                                "Messages sync privately between participants. Tap 1 for View-Once. Learn more"
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (isDark) Color(0xFFFDE68A) else Color(0xFF4A3F28),
                                             textAlign = TextAlign.Center,
@@ -1195,13 +1308,15 @@ fun ChatRoomScreen(
                                     val voiceFallbackName = if (isMine) {
                                         viewModel.initialDisplayName
                                     } else {
-                                        partner?.displayName?.ifBlank { "@${partner.username}" } ?: "User"
+                                        voiceSenderProfile?.displayName?.ifBlank { "@${voiceSenderProfile.username}" }
+                                            ?: msg.senderName.ifBlank { if (isGroup) "Member" else "User" }
                                     }
                                     ChatRoomBubble(
                                         db = viewModel.repository.db,
                                         message = msg,
                                         senderProfile = voiceSenderProfile,
                                         senderFallbackName = voiceFallbackName,
+                                        showSenderName = isGroup && !isMine && !msg.deleted,
                                         viewerUid = viewModel.currentUserId,
                                         isMine = isMine,
                                         isDark = isDark,
@@ -1272,7 +1387,12 @@ fun ChatRoomScreen(
                         val isOnce = oneSeenEnabled
                         val replyTarget = replyingToMessage
                         val replySender = replyTarget?.let {
-                            if (it.senderId == viewModel.currentUserId) "You" else partnerName
+                            if (it.senderId == viewModel.currentUserId) {
+                                "You"
+                            } else {
+                                liveProfiles[it.senderId]?.displayName?.ifBlank { "@${liveProfiles[it.senderId]?.username}" }
+                                    ?: it.senderName.ifBlank { if (isGroup) "Member" else partnerName }
+                            }
                         }.orEmpty()
                         pendingPhotoUri = null
                         replyingToMessage = null
@@ -1358,8 +1478,14 @@ fun ChatRoomScreen(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
+                            val infoSenderLabel = if (isMine) {
+                                "You"
+                            } else {
+                                liveProfiles[msg.senderId]?.displayName?.ifBlank { "@${liveProfiles[msg.senderId]?.username}" }
+                                    ?: msg.senderName.ifBlank { if (isGroup) "Member" else partnerName }
+                            }
                             Text(
-                                text = "Sender: ${if (isMine) "You" else partnerName}",
+                                text = "Sender: $infoSenderLabel",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
@@ -1439,7 +1565,7 @@ fun ChatRoomScreen(
 
     if (showForwardDialog) {
         val forwardCandidates = allThreads.filter { thread ->
-            thread.partnerUid(viewModel.currentUserId) !in mutualBlockedUids
+            thread.isGroup || thread.partnerUid(viewModel.currentUserId) !in mutualBlockedUids
         }
         AlertDialog(
             onDismissRequest = { showForwardDialog = false },
@@ -1453,9 +1579,10 @@ fun ChatRoomScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         items(forwardCandidates, key = { it.id }) { targetChat ->
-                            val targetUid = targetChat.partnerUid(viewModel.currentUserId)
-                            val targetProfile = liveProfiles[targetUid]
-                            val targetName = targetProfile?.displayName?.ifBlank { "@${targetProfile.username}" } ?: "NeonChat user"
+                            val targetIsGroup = targetChat.isGroup
+                            val targetUid = if (targetIsGroup) "" else targetChat.partnerUid(viewModel.currentUserId)
+                            val targetProfile = if (targetIsGroup) null else liveProfiles[targetUid]
+                            val targetName = targetChat.resolvedTitle(liveProfiles, viewModel.currentUserId)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1469,18 +1596,33 @@ fun ChatRoomScreen(
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                LiveUserAvatar(
-                                    db = viewModel.repository.db,
-                                    profile = targetProfile,
-                                    fallbackName = targetName,
-                                    size = 38.dp,
-                                    viewerUid = viewModel.currentUserId,
-                                    isAdminViewer = false,
-                                )
+                                if (targetIsGroup) {
+                                    GroupAvatarBadge(
+                                        db = viewModel.repository.db,
+                                        thread = targetChat,
+                                        title = targetName,
+                                        size = 38.dp,
+                                    )
+                                } else {
+                                    LiveUserAvatar(
+                                        db = viewModel.repository.db,
+                                        profile = targetProfile,
+                                        fallbackName = targetName,
+                                        size = 38.dp,
+                                        viewerUid = viewModel.currentUserId,
+                                        isAdminViewer = false,
+                                    )
+                                }
                                 Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(targetName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    if (!targetProfile?.username.isNullOrBlank()) {
+                                    if (targetIsGroup) {
+                                        Text(
+                                            text = "Group · ${targetChat.participantIds.size} members",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    } else if (!targetProfile?.username.isNullOrBlank()) {
                                         Text("@${targetProfile?.username}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
@@ -1496,8 +1638,9 @@ fun ChatRoomScreen(
     }
 
     if (showVerifyCodeDialog) {
-        val safetyCode = remember(viewModel.currentUserId, partnerId) {
-            computeSecuritySafetyCode(viewModel.currentUserId, partnerId ?: chatId)
+        val safetyCode = remember(viewModel.currentUserId, partnerId, chatId, isGroup) {
+            if (isGroup) computeSecuritySafetyCode(chatId, chatId)
+            else computeSecuritySafetyCode(viewModel.currentUserId, partnerId ?: chatId)
         }
         AlertDialog(
             onDismissRequest = { showVerifyCodeDialog = false },
@@ -1510,7 +1653,7 @@ fun ChatRoomScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Your chat with $partnerName is protected by private participant security rules.",
+                        text = "Your chat with $chatTitle is protected by private participant security rules.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Surface(
@@ -1529,7 +1672,7 @@ fun ChatRoomScreen(
                         )
                     }
                     Text(
-                        text = "Both participants derive the exact same 60-digit verification fingerprint.",
+                        text = "All participants derive the exact same 60-digit verification fingerprint.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1573,8 +1716,80 @@ fun ChatRoomScreen(
         AlertDialog(
             onDismissRequest = { showPrivacyNoticeDialog = false },
             title = { Text("Chat Privacy & 1-Seen") },
-            text = { Text("NeonChat syncs messages directly through Firebase Cloud Firestore rules restricted strictly to the two participants of this chat. 1-Seen text, photo, and voice messages automatically lock as Opened after the receiver closes them.") },
+            text = {
+                Text(
+                    if (isGroup) {
+                        "NeonChat syncs group messages strictly with selected group participants through Firebase Cloud Firestore rules. 1-Seen text, photo, and voice messages lock automatically after opening."
+                    } else {
+                        "NeonChat syncs messages directly through Firebase Cloud Firestore rules restricted strictly to the two participants of this chat. 1-Seen text, photo, and voice messages automatically lock as Opened after the receiver closes them."
+                    }
+                )
+            },
             confirmButton = { TextButton(onClick = { showPrivacyNoticeDialog = false }) { Text("Close") } },
+        )
+    }
+
+    if (showGroupInfoDialog && currentChat != null && currentChat.isGroup) {
+        val allUsers = remember(liveProfiles, viewModel.currentUserId, iBlockedUids) {
+            liveProfiles.values
+                .filter {
+                    !it.isBanned &&
+                        it.resolvedUid.isNotBlank() &&
+                        it.resolvedUid != viewModel.currentUserId &&
+                        it.resolvedUid !in iBlockedUids &&
+                        (it.displayName.isNotBlank() || it.username.isNotBlank())
+                }
+                .sortedBy { it.displayName.ifBlank { it.username }.lowercase() }
+        }
+        GroupInfoSheetDialog(
+            db = viewModel.repository.db,
+            chat = currentChat,
+            currentUserId = viewModel.currentUserId,
+            liveProfiles = liveProfiles,
+            allUsers = allUsers,
+            onUpdateInfo = { newName, newDisappearing, avatarUri ->
+                viewModel.updateGroupInfo(
+                    chat = currentChat,
+                    groupName = newName,
+                    disappearingSeconds = newDisappearing,
+                    avatarUri = avatarUri,
+                )
+            },
+            onUpdatePermissions = { editInfo, sendMsgs, addMembers, disappearingSec ->
+                viewModel.updateGroupPermissions(
+                    chat = currentChat,
+                    allowMembersEditInfo = editInfo,
+                    allowMembersSendMessages = sendMsgs,
+                    allowMembersAddMembers = addMembers,
+                    disappearingSeconds = disappearingSec,
+                )
+            },
+            onAddMembers = { uids ->
+                viewModel.addGroupMembers(currentChat, uids)
+            },
+            onLeaveGroup = {
+                viewModel.leaveGroup(currentChat, onLeft = onBack)
+            },
+            onDismiss = { showGroupInfoDialog = false },
+        )
+    }
+
+    if (showLeaveGroupDialog && currentChat != null && currentChat.isGroup) {
+        AlertDialog(
+            onDismissRequest = { showLeaveGroupDialog = false },
+            title = { Text("Leave \"$chatTitle\"?") },
+            text = { Text("You will stop receiving messages from this group unless someone adds you back.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showLeaveGroupDialog = false
+                    viewModel.leaveGroup(currentChat, onLeft = onBack)
+                }) {
+                    Text("Leave", color = DangerRed, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLeaveGroupDialog = false }) { Text("Cancel") }
+            },
         )
     }
 }
@@ -1787,6 +2002,7 @@ private fun ChatRoomBubble(
     message: ChatMessage,
     senderProfile: UserProfile?,
     senderFallbackName: String,
+    showSenderName: Boolean = false,
     viewerUid: String,
     isMine: Boolean,
     isDark: Boolean,
@@ -1849,6 +2065,25 @@ private fun ChatRoomBubble(
                         )
                     }
                 } else {
+                    if (showSenderName && senderFallbackName.isNotBlank()) {
+                        val senderTint = remember(message.senderId, isDark) {
+                            val palette = if (isDark) {
+                                listOf(Color(0xFF60A5FA), Color(0xFF34D399), Color(0xFFFBBF24), Color(0xFFF472B6), Color(0xFFA78BFA))
+                            } else {
+                                listOf(Color(0xFF0284C7), Color(0xFF059669), Color(0xFFD97706), Color(0xFFDB2777), Color(0xFF7C3AED))
+                            }
+                            val idx = (message.senderId.hashCode() and 0x7fffffff) % palette.size
+                            palette[idx]
+                        }
+                        Text(
+                            text = senderFallbackName,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = senderTint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(bottom = 2.dp),
+                        )
+                    }
                     if (message.replyToText.isNotBlank()) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),

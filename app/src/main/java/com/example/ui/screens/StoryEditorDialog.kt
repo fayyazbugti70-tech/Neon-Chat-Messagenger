@@ -2,10 +2,14 @@ package com.example.ui.screens
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.media.AudioAttributes
 import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -35,6 +39,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,6 +66,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -75,7 +81,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
@@ -116,6 +121,14 @@ private val EditorChipIdleBorder = Color(0xFF2D323D)
 private val EditorChipActiveBg = Color(0xFF252A32)
 private val EditorCloseFriendsPurple = Color(0xFFA855F7)
 
+data class StoryVideoPublishOptions(
+    val trimStartMs: Long = 0L,
+    val trimEndMs: Long = Long.MAX_VALUE,
+    val durationMs: Long = 0L,
+    val muteVideo: Boolean = false,
+    val customAudioUri: Uri? = null,
+)
+
 private data class VideoEditorMeta(
     val frames: List<Bitmap>,
     val durationMs: Long,
@@ -137,12 +150,12 @@ fun StoryEditorDialog(
         cropContain: Boolean,
         audience: String,
         editedBitmap: Bitmap?,
+        videoOptions: StoryVideoPublishOptions,
         onError: (String) -> Unit,
     ) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val density = LocalDensity.current
 
     var caption by remember(mediaUri) { mutableStateOf("") }
     var rotationDeg by remember(mediaUri) { mutableIntStateOf(0) }
@@ -154,6 +167,8 @@ fun StoryEditorDialog(
     var activeTool by remember(mediaUri) { mutableStateOf(StoryEditorTool.NONE) }
     var selectedFilter by remember(mediaUri) { mutableStateOf(StoryFilterPreset.ORIGINAL) }
     var selectedMusic by remember(mediaUri) { mutableStateOf<StoryMusicTrack?>(null) }
+    var customAudioUri by remember(mediaUri) { mutableStateOf<Uri?>(null) }
+    var customAudioName by remember(mediaUri) { mutableStateOf<String?>(null) }
 
     // Pen state (default green ink available right in toolbar)
     var penColor by remember { mutableStateOf(Color(0xFF22C55E)) }
@@ -168,13 +183,92 @@ fun StoryEditorDialog(
     val stickers = remember(mediaUri) { mutableStateListOf<StoryStickerLayer>() }
     var selectedLayerId by remember { mutableStateOf<Long?>(null) }
 
-    // Video-specific controls
-    var isVideoPaused by remember(mediaUri) { mutableStateOf(true) }
+    // Video-specific controls (auto-plays preview; tap stage toggles pause/play)
+    var isVideoPaused by remember(mediaUri) { mutableStateOf(false) }
     var isMuted by remember(mediaUri) { mutableStateOf(false) }
     var trimStartFraction by remember(mediaUri) { mutableFloatStateOf(0f) }
     var trimEndFraction by remember(mediaUri) { mutableFloatStateOf(1f) }
+    var seekNonce by remember(mediaUri) { mutableIntStateOf(0) }
+    var seekTrigger by remember(mediaUri) { mutableStateOf<Pair<Long, Int>?>(null) }
     var videoMeta by remember(mediaUri) {
         mutableStateOf(VideoEditorMeta(frames = emptyList(), durationMs = 0L, sizeBytes = 0L))
+    }
+
+    // Live background audio player for gallery-selected audio/video sound
+    var bgAudioPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var bgAudioPrepared by remember { mutableStateOf(false) }
+
+    val audioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
+            customAudioUri = uri
+            customAudioName = readDisplayName(context, uri)
+            selectedMusic = null
+            isMuted = false
+            activeTool = StoryEditorTool.NONE
+        }
+    }
+
+    DisposableEffect(customAudioUri) {
+        val uri = customAudioUri
+        bgAudioPrepared = false
+        var localPlayer: MediaPlayer? = null
+        if (uri != null) {
+            val mp = MediaPlayer()
+            localPlayer = mp
+            bgAudioPlayer = mp
+            runCatching {
+                mp.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                mp.setDataSource(context, uri)
+                mp.isLooping = true
+                mp.setOnPreparedListener { prepared ->
+                    if (localPlayer === bgAudioPlayer) {
+                        bgAudioPrepared = true
+                        val vol = if (isMuted) 0f else 1f
+                        runCatching { prepared.setVolume(vol, vol) }
+                        if (!isVideoPaused && !isUploading) {
+                            runCatching { prepared.start() }
+                        }
+                    }
+                }
+                mp.prepareAsync()
+            }
+        } else {
+            bgAudioPlayer = null
+        }
+        onDispose {
+            bgAudioPrepared = false
+            if (bgAudioPlayer === localPlayer) bgAudioPlayer = null
+            localPlayer?.let { mp ->
+                runCatching { if (mp.isPlaying) mp.stop() }
+                runCatching { mp.reset() }
+                runCatching { mp.release() }
+            }
+        }
+    }
+
+    LaunchedEffect(isVideoPaused, isMuted, isUploading, bgAudioPrepared, bgAudioPlayer) {
+        val mp = bgAudioPlayer ?: return@LaunchedEffect
+        if (!bgAudioPrepared) return@LaunchedEffect
+        val vol = if (isMuted) 0f else 1f
+        runCatching { mp.setVolume(vol, vol) }
+        val shouldPause = isVideoPaused || isUploading
+        runCatching {
+            if (shouldPause && mp.isPlaying) mp.pause()
+            else if (!shouldPause && !mp.isPlaying) mp.start()
+        }
     }
 
     var stageSize by remember { mutableStateOf(IntSize(1080, 1440)) }
@@ -188,6 +282,13 @@ fun StoryEditorDialog(
         if (isVideo) {
             videoMeta = loadVideoEditorMeta(context, mediaUri)
         }
+    }
+
+    val trimStartMs = (videoMeta.durationMs * trimStartFraction).roundToInt().toLong()
+    val trimEndMs = if (videoMeta.durationMs > 0L) {
+        (videoMeta.durationMs * trimEndFraction).roundToInt().toLong().coerceAtLeast(trimStartMs + 300L)
+    } else {
+        Long.MAX_VALUE
     }
 
     val busy = isUploading || isRenderingEdit
@@ -238,10 +339,10 @@ fun StoryEditorDialog(
                             onClick = {
                                 activeTool = if (activeTool == StoryEditorTool.MUSIC) StoryEditorTool.NONE else StoryEditorTool.MUSIC
                             },
-                            active = activeTool == StoryEditorTool.MUSIC || selectedMusic != null,
+                            active = activeTool == StoryEditorTool.MUSIC || selectedMusic != null || customAudioUri != null,
                             testTag = "story_editor_music",
                         ) {
-                            Icon(Icons.Filled.MusicNote, contentDescription = "Add music", tint = Color.White, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Filled.MusicNote, contentDescription = "Add music or audio", tint = Color.White, modifier = Modifier.size(20.dp))
                         }
 
                         if (!isVideo) {
@@ -294,7 +395,7 @@ fun StoryEditorDialog(
                     }
                 }
 
-                // Video Timeline Frame Strip + Speaker Mute Toggle + Duration • File Size
+                // Video Timeline Frame Strip + Speaker Mute Toggle + Duration • File Size + Green Audio Label
                 if (isVideo) {
                     VideoTrimStripSection(
                         frames = videoMeta.frames,
@@ -303,9 +404,15 @@ fun StoryEditorDialog(
                         trimStartFraction = trimStartFraction,
                         trimEndFraction = trimEndFraction,
                         isMuted = isMuted,
-                        onTrimChanged = { s, e ->
+                        audioLabel = customAudioName ?: selectedMusic?.title,
+                        onTrimChanged = { s, e, startChanged ->
                             trimStartFraction = s
                             trimEndFraction = e
+                            if (startChanged && videoMeta.durationMs > 0L) {
+                                val nextStartMs = (videoMeta.durationMs * s).roundToInt().toLong()
+                                seekNonce += 1
+                                seekTrigger = nextStartMs to seekNonce
+                            }
                         },
                         onToggleMute = { isMuted = !isMuted },
                     )
@@ -341,7 +448,15 @@ fun StoryEditorDialog(
                             cropContain = cropContain,
                             isLooping = true,
                             isPaused = isVideoPaused || busy,
-                            isMuted = isMuted,
+                            isMuted = isMuted || customAudioUri != null,
+                            trimStartMs = trimStartMs,
+                            trimEndMs = trimEndMs,
+                            seekTrigger = seekTrigger,
+                            onLoopReset = {
+                                if (bgAudioPrepared) {
+                                    runCatching { bgAudioPlayer?.seekTo(0) }
+                                }
+                            },
                             modifier = Modifier
                                 .fillMaxSize()
                                 .clickable(enabled = activeTool != StoryEditorTool.PEN) {
@@ -352,7 +467,8 @@ fun StoryEditorDialog(
                         if (isVideoPaused && activeTool != StoryEditorTool.PEN) {
                             Surface(
                                 shape = CircleShape,
-                                color = Color.Black.copy(alpha = 0.35f),
+                                color = Color.Black.copy(alpha = 0.42f),
+                                border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.55f)),
                                 modifier = Modifier.size(64.dp),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
@@ -360,7 +476,7 @@ fun StoryEditorDialog(
                                         Icons.Filled.PlayArrow,
                                         contentDescription = "Play video",
                                         tint = Color.White,
-                                        modifier = Modifier.size(40.dp),
+                                        modifier = Modifier.size(38.dp),
                                     )
                                 }
                             }
@@ -466,19 +582,21 @@ fun StoryEditorDialog(
                         }
                     }
 
-                    // Sticker Layers (draggable + pinch-resizable + rotatable)
+                    // Sticker Layers (exact center anchor + 1-finger drag + 2-finger pinch-to-zoom)
                     stickers.forEach { sticker ->
                         val isSelected = selectedLayerId == sticker.id
+                        var boxSize by remember(sticker.id) { mutableStateOf(IntSize.Zero) }
                         val centerX = sticker.xFraction * stageSize.width
                         val centerY = sticker.yFraction * stageSize.height
                         val isWordBadge = sticker.label.all { it.isLetter() }
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
+                                .onSizeChanged { boxSize = it }
                                 .offset {
                                     IntOffset(
-                                        x = (centerX - with(density) { 40.dp.toPx() }).roundToInt(),
-                                        y = (centerY - with(density) { 28.dp.toPx() }).roundToInt(),
+                                        x = (centerX - boxSize.width / 2f).roundToInt(),
+                                        y = (centerY - boxSize.height / 2f).roundToInt(),
                                     )
                                 }
                                 .graphicsLayer {
@@ -494,9 +612,9 @@ fun StoryEditorDialog(
                                             val w = stageSize.width.coerceAtLeast(1).toFloat()
                                             val h = stageSize.height.coerceAtLeast(1).toFloat()
                                             stickers[idx] = cur.copy(
-                                                xFraction = (cur.xFraction + pan.x / w).coerceIn(0.06f, 0.94f),
-                                                yFraction = (cur.yFraction + pan.y / h).coerceIn(0.06f, 0.94f),
-                                                scale = (cur.scale * zoom).coerceIn(0.5f, 3.2f),
+                                                xFraction = (cur.xFraction + pan.x / w).coerceIn(0.05f, 0.95f),
+                                                yFraction = (cur.yFraction + pan.y / h).coerceIn(0.05f, 0.95f),
+                                                scale = (cur.scale * zoom).coerceIn(0.4f, 4.0f),
                                                 rotationDeg = cur.rotationDeg + rotation,
                                             )
                                         }
@@ -526,7 +644,7 @@ fun StoryEditorDialog(
                             } else {
                                 Text(
                                     text = sticker.label,
-                                    fontSize = 38.sp,
+                                    fontSize = 42.sp,
                                     modifier = if (isSelected) {
                                         Modifier.border(1.5.dp, Color.White, RoundedCornerShape(10.dp)).padding(4.dp)
                                     } else {
@@ -546,9 +664,10 @@ fun StoryEditorDialog(
                         }
                     }
 
-                    // Styled Aa Text Layers (draggable anywhere e.g. top center + pinch resize + tap edit)
+                    // Styled Aa Text Layers (exact center anchor + 1-finger drag anywhere + 2-finger pinch-to-zoom + tap edit)
                     textLayers.forEach { layer ->
                         val isSelected = selectedLayerId == layer.id
+                        var boxSize by remember(layer.id) { mutableStateOf(IntSize.Zero) }
                         val centerX = layer.xFraction * stageSize.width
                         val centerY = layer.yFraction * stageSize.height
                         val pillFill = when {
@@ -559,13 +678,14 @@ fun StoryEditorDialog(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
+                                .onSizeChanged { boxSize = it }
                                 .offset {
                                     IntOffset(
-                                        x = (centerX - with(density) { 120.dp.toPx() }).roundToInt(),
-                                        y = (centerY - with(density) { 26.dp.toPx() }).roundToInt(),
+                                        x = (centerX - boxSize.width / 2f).roundToInt(),
+                                        y = (centerY - boxSize.height / 2f).roundToInt(),
                                     )
                                 }
-                                .width(240.dp)
+                                .widthIn(max = 280.dp)
                                 .graphicsLayer {
                                     scaleX = layer.scale
                                     scaleY = layer.scale
@@ -579,9 +699,9 @@ fun StoryEditorDialog(
                                             val w = stageSize.width.coerceAtLeast(1).toFloat()
                                             val h = stageSize.height.coerceAtLeast(1).toFloat()
                                             textLayers[idx] = cur.copy(
-                                                xFraction = (cur.xFraction + pan.x / w).coerceIn(0.06f, 0.94f),
-                                                yFraction = (cur.yFraction + pan.y / h).coerceIn(0.05f, 0.95f),
-                                                scale = (cur.scale * zoom).coerceIn(0.55f, 3.0f),
+                                                xFraction = (cur.xFraction + pan.x / w).coerceIn(0.05f, 0.95f),
+                                                yFraction = (cur.yFraction + pan.y / h).coerceIn(0.04f, 0.96f),
+                                                scale = (cur.scale * zoom).coerceIn(0.4f, 4.0f),
                                                 rotationDeg = cur.rotationDeg + rotation,
                                             )
                                         }
@@ -606,7 +726,7 @@ fun StoryEditorDialog(
                                 Text(
                                     text = layer.text,
                                     color = layer.color,
-                                    fontSize = 21.sp,
+                                    fontSize = 22.sp,
                                     fontFamily = layer.fontStyle.fontFamily,
                                     fontWeight = layer.fontStyle.weight,
                                     fontStyle = if (layer.fontStyle.italic) FontStyle.Italic else FontStyle.Normal,
@@ -627,7 +747,8 @@ fun StoryEditorDialog(
                     }
 
                     // Active Music Badge Pill
-                    selectedMusic?.let { track ->
+                    val activeMusicDisplay = customAudioName ?: selectedMusic?.let { "${it.title} • ${it.artist}" }
+                    if (activeMusicDisplay != null) {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = Color(0xCC141821),
@@ -641,9 +762,9 @@ fun StoryEditorDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Icon(Icons.Filled.MusicNote, contentDescription = null, tint = Color(0xFF60A5FA), modifier = Modifier.size(14.dp))
+                                Icon(Icons.Filled.MusicNote, contentDescription = null, tint = Color(0xFF22C55E), modifier = Modifier.size(14.dp))
                                 Text(
-                                    text = "${track.title} • ${track.artist}",
+                                    text = activeMusicDisplay,
                                     color = Color.White,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
@@ -655,7 +776,11 @@ fun StoryEditorDialog(
                                         .minimumInteractiveComponentSize()
                                         .size(22.dp)
                                         .clip(CircleShape)
-                                        .clickable { selectedMusic = null },
+                                        .clickable {
+                                            customAudioUri = null
+                                            customAudioName = null
+                                            selectedMusic = null
+                                        },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(Icons.Filled.Close, contentDescription = "Remove music", tint = Color.White, modifier = Modifier.size(13.dp))
@@ -942,14 +1067,25 @@ fun StoryEditorDialog(
                                 .clickable(enabled = !busy) {
                                     inlineError = null
                                     val baseCap = caption.trim()
-                                    val musicSuffix = selectedMusic?.let { "♪ ${it.title} - ${it.artist}" }
+                                    val musicSuffix = when {
+                                        !customAudioName.isNullOrBlank() -> "♪ $customAudioName"
+                                        selectedMusic != null -> "♪ ${selectedMusic!!.title} - ${selectedMusic!!.artist}"
+                                        else -> null
+                                    }
                                     val finalCaption = listOfNotNull(
                                         baseCap.takeIf { it.isNotEmpty() },
                                         musicSuffix?.takeIf { !baseCap.contains(it) },
                                     ).joinToString("  •  ")
 
                                     if (isVideo) {
-                                        onPublish(finalCaption, rotationDeg, cropContain, audience, null) { errMsg ->
+                                        val opts = StoryVideoPublishOptions(
+                                            trimStartMs = trimStartMs,
+                                            trimEndMs = trimEndMs,
+                                            durationMs = videoMeta.durationMs,
+                                            muteVideo = isMuted,
+                                            customAudioUri = customAudioUri,
+                                        )
+                                        onPublish(finalCaption, rotationDeg, cropContain, audience, null, opts) { errMsg ->
                                             inlineError = errMsg
                                         }
                                     } else {
@@ -969,7 +1105,14 @@ fun StoryEditorDialog(
                                                 stageAspectRatio = stageAspect,
                                             )
                                             isRenderingEdit = false
-                                            onPublish(finalCaption, rotationDeg, cropContain, audience, composited) { errMsg ->
+                                            onPublish(
+                                                finalCaption,
+                                                rotationDeg,
+                                                cropContain,
+                                                audience,
+                                                composited,
+                                                StoryVideoPublishOptions(),
+                                            ) { errMsg ->
                                                 inlineError = errMsg
                                             }
                                         }
@@ -1069,8 +1212,20 @@ fun StoryEditorDialog(
                 StoryEditorTool.MUSIC -> {
                     StoryMusicPickerSheet(
                         selectedTrack = selectedMusic,
+                        customAudioName = customAudioName,
+                        onPickDeviceAudio = {
+                            audioPickerLauncher.launch(arrayOf("audio/*", "video/*"))
+                        },
                         onSelectTrack = { track ->
+                            customAudioUri = null
+                            customAudioName = null
                             selectedMusic = track
+                            activeTool = StoryEditorTool.NONE
+                        },
+                        onClearAllAudio = {
+                            customAudioUri = null
+                            customAudioName = null
+                            selectedMusic = null
                             activeTool = StoryEditorTool.NONE
                         },
                         onDismiss = { activeTool = StoryEditorTool.NONE },
@@ -1105,7 +1260,8 @@ private fun VideoTrimStripSection(
     trimStartFraction: Float,
     trimEndFraction: Float,
     isMuted: Boolean,
-    onTrimChanged: (start: Float, end: Float) -> Unit,
+    audioLabel: String?,
+    onTrimChanged: (start: Float, end: Float, startChanged: Boolean) -> Unit,
     onToggleMute: () -> Unit,
 ) {
     Column(
@@ -1196,12 +1352,12 @@ private fun VideoTrimStripSection(
                 modifier = Modifier
                     .offset { IntOffset(x = (startPx - 24.dp.toPx()).roundToInt(), y = 0) }
                     .size(48.dp)
-                    .pointerInput(stripWidthPx) {
+                    .pointerInput(stripWidthPx, trimEndFraction) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
                             val delta = dragAmount.x / stripWidthPx
-                            val nextStart = (trimStartFraction + delta).coerceIn(0f, trimEndFraction - 0.12f)
-                            onTrimChanged(nextStart, trimEndFraction)
+                            val nextStart = (trimStartFraction + delta).coerceIn(0f, trimEndFraction - 0.08f)
+                            onTrimChanged(nextStart, trimEndFraction, true)
                         }
                     },
             ) {
@@ -1219,12 +1375,12 @@ private fun VideoTrimStripSection(
                 modifier = Modifier
                     .offset { IntOffset(x = (endPx - 24.dp.toPx()).roundToInt(), y = 0) }
                     .size(48.dp)
-                    .pointerInput(stripWidthPx) {
+                    .pointerInput(stripWidthPx, trimStartFraction) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
                             val delta = dragAmount.x / stripWidthPx
-                            val nextEnd = (trimEndFraction + delta).coerceIn(trimStartFraction + 0.12f, 1f)
-                            onTrimChanged(trimStartFraction, nextEnd)
+                            val nextEnd = (trimEndFraction + delta).coerceIn(trimStartFraction + 0.08f, 1f)
+                            onTrimChanged(trimStartFraction, nextEnd, false)
                         }
                     },
             ) {
@@ -1237,7 +1393,7 @@ private fun VideoTrimStripSection(
             }
         }
 
-        // Speaker Mute toggle + Duration & MB readout
+        // Speaker Mute toggle + Duration & MB readout + optional green audio label
         val trimmedDurationMs = (durationMs * (trimEndFraction - trimStartFraction)).roundToInt().toLong()
         val trimmedSizeBytes = (sizeBytes * (trimEndFraction - trimStartFraction)).roundToInt().toLong()
         Row(
@@ -1262,6 +1418,18 @@ private fun VideoTrimStripSection(
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
             )
+            if (!audioLabel.isNullOrBlank()) {
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "♪ $audioLabel",
+                    color = Color(0xFF22C55E),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 150.dp),
+                )
+            }
         }
     }
 }
@@ -1304,6 +1472,17 @@ fun EditorCircleButton(
     ) {
         content()
     }
+}
+
+private fun readDisplayName(context: Context, uri: Uri): String {
+    val raw = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+        }
+    }.getOrNull().orEmpty()
+    val clean = raw.substringBeforeLast('.').trim()
+    return clean.ifBlank { "Selected Audio" }.take(24)
 }
 
 private suspend fun loadVideoEditorMeta(

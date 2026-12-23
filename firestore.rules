@@ -27,10 +27,10 @@ service cloud.firestore {
 
     function isNotBanned() {
       return isSignedIn() && (
-        isAdmin() ||
         !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
         !('isBanned' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isBanned != true
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isBanned != true ||
+        isAdmin()
       );
     }
 
@@ -100,17 +100,36 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    function isGroupThread(data) {
+      return ('threadType' in data && data.threadType == 'GROUP') ||
+             (data.participantIds is list && data.participantIds.size() > 2);
+    }
+
     function isValidChatThread(data) {
       return data.participantIds is list &&
-             data.participantIds.size() == 2 &&
+             data.participantIds.size() >= 1 &&
+             data.participantIds.size() <= 50 &&
              data.participantIds[0] is string &&
-             data.participantIds[1] is string &&
-             isBoundedString(data.lastMessageText, 0, 200) &&
-             isBoundedString(data.lastMessageSenderId, 0, 128) &&
-             (!('lastMessageStatus' in data) || (data.lastMessageStatus == '' || data.lastMessageStatus == 'sending' || data.lastMessageStatus == 'sent' || data.lastMessageStatus == 'delivered' || data.lastMessageStatus == 'read')) &&
+             (data.participantIds.size() < 2 || data.participantIds[1] is string) &&
+             (!('threadType' in data) || data.threadType == 'DIRECT' || data.threadType == 'GROUP') &&
+             (isGroupThread(data) || data.participantIds.size() == 2) &&
+             (!('groupName' in data) || (data.groupName is string && data.groupName.size() <= 80)) &&
+             (!('groupAvatarUrl' in data) || (data.groupAvatarUrl is string && data.groupAvatarUrl.size() <= 500)) &&
+             (!('groupAvatarMediaPath' in data) || (data.groupAvatarMediaPath is string && data.groupAvatarMediaPath.size() <= 200)) &&
+             (!('groupAvatarMediaVersion' in data) || (data.groupAvatarMediaVersion is int && data.groupAvatarMediaVersion >= 0)) &&
+             (!('adminIds' in data) || (data.adminIds is list && data.adminIds.size() >= 1 && data.adminIds.size() <= 50)) &&
+             (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128)) &&
+             (!('disappearingSeconds' in data) || (data.disappearingSeconds is int && data.disappearingSeconds >= 0 && data.disappearingSeconds <= 7776000)) &&
+             (!('allowMembersEditInfo' in data) || data.allowMembersEditInfo is bool) &&
+             (!('allowMembersSendMessages' in data) || data.allowMembersSendMessages is bool) &&
+             (!('allowMembersAddMembers' in data) || data.allowMembersAddMembers is bool) &&
+             (!('unreadUids' in data) || (data.unreadUids is list && data.unreadUids.size() <= 50)) &&
+             data.lastMessageText is string && data.lastMessageText.size() <= 200 &&
+             data.lastMessageSenderId is string && data.lastMessageSenderId.size() <= 128 &&
+             (!('lastMessageStatus' in data) || data.lastMessageStatus in ['', 'sending', 'sent', 'delivered', 'read']) &&
              (!('lastMessageAt' in data) || isValidTimestamp(data.lastMessageAt)) &&
-             (!('typingUid' in data) || isBoundedString(data.typingUid, 0, 128)) &&
-             (!('unreadBy' in data) || isBoundedString(data.unreadBy, 0, 128)) &&
+             (!('typingUid' in data) || (data.typingUid is string && data.typingUid.size() <= 128)) &&
+             (!('unreadBy' in data) || (data.unreadBy is string && data.unreadBy.size() <= 128)) &&
              data.unreadCount is int && data.unreadCount >= 0 && data.unreadCount <= 9999 &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
@@ -118,16 +137,16 @@ service cloud.firestore {
 
     function isValidChatMessage(data, chatId) {
       return data.chatId == chatId &&
-             isBoundedString(data.senderId, 1, 128) &&
-             (!('senderName' in data) || isBoundedString(data.senderName, 0, 60)) &&
+             data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+             (!('senderName' in data) || (data.senderName is string && data.senderName.size() <= 60)) &&
              data.participantIds is list &&
-             data.participantIds.size() == 2 &&
-             data.participantIds[0] is string &&
-             isBoundedString(data.text, 0, 1500) &&
-             (!('imageUrl' in data) || isBoundedString(data.imageUrl, 0, 600)) &&
-             (!('mediaDocPath' in data) || isBoundedString(data.mediaDocPath, 0, 200)) &&
+             data.participantIds.size() >= 2 && data.participantIds.size() <= 50 &&
+             data.participantIds[0] is string && data.participantIds[1] is string &&
+             data.text is string && data.text.size() <= 1500 &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 600)) &&
+             (!('mediaDocPath' in data) || (data.mediaDocPath is string && data.mediaDocPath.size() <= 200)) &&
              (!('mediaVersion' in data) || (data.mediaVersion is int && data.mediaVersion >= 0)) &&
-             (!('messageType' in data) || (data.messageType == 'TEXT' || data.messageType == 'IMAGE' || data.messageType == 'VOICE')) &&
+             (!('messageType' in data) || data.messageType in ['TEXT', 'IMAGE', 'VOICE']) &&
              (!('audioDurationSec' in data) || (data.audioDurationSec is int && data.audioDurationSec >= 0 && data.audioDurationSec <= 120)) &&
              (!('viewOnce' in data) || data.viewOnce is bool) &&
              (!('openedByReceiver' in data) || data.openedByReceiver is bool) &&
@@ -137,13 +156,14 @@ service cloud.firestore {
              (!('editedAt' in data) || isValidTimestamp(data.editedAt)) &&
              (!('starred' in data) || data.starred is bool) &&
              (!('pinned' in data) || data.pinned is bool) &&
-             (!('translation' in data) || isBoundedString(data.translation, 0, 1500)) &&
-             (!('replyToId' in data) || isBoundedString(data.replyToId, 0, 128)) &&
-             (!('replyToText' in data) || isBoundedString(data.replyToText, 0, 300)) &&
-             (!('replyToSenderName' in data) || isBoundedString(data.replyToSenderName, 0, 60)) &&
-             isBoundedString(data.clientTempId, 1, 128) &&
-             (data.status == 'sending' || data.status == 'sent' || data.status == 'delivered' || data.status == 'read') &&
+             (!('translation' in data) || (data.translation is string && data.translation.size() <= 1500)) &&
+             (!('replyToId' in data) || (data.replyToId is string && data.replyToId.size() <= 128)) &&
+             (!('replyToText' in data) || (data.replyToText is string && data.replyToText.size() <= 300)) &&
+             (!('replyToSenderName' in data) || (data.replyToSenderName is string && data.replyToSenderName.size() <= 60)) &&
+             data.clientTempId is string && data.clientTempId.size() >= 1 && data.clientTempId.size() <= 128 &&
+             data.status in ['sending', 'sent', 'delivered', 'read'] &&
              (data.text.size() > 0 || ('imageUrl' in data && data.imageUrl.size() > 0) || ('mediaDocPath' in data && data.mediaDocPath.size() > 0) || ('deleted' in data && data.deleted == true)) &&
+             (!('expiresAt' in data) || data.expiresAt is timestamp) &&
              isValidTimestamp(data.createdAt) &&
              (!('deliveredAt' in data) || isValidTimestamp(data.deliveredAt)) &&
              (!('readAt' in data) || isValidTimestamp(data.readAt));
@@ -392,7 +412,7 @@ service cloud.firestore {
       }
     }
 
-    // --- 3. Real-Time 1-to-1 Chats & Messages ---
+    // --- 3. Real-Time 1-to-1 & Group Chats & Messages ---
     match /chats/{chatId} {
       allow get: if isValidId(chatId) && isSignedIn() && (resource == null || !('participantIds' in existing()) || request.auth.uid in existing().participantIds);
       allow list: if isSignedIn() && request.auth.uid in existing().participantIds;
@@ -405,23 +425,71 @@ service cloud.firestore {
                          'unreadCount', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'participantIds', 'lastMessageText', 'lastMessageSenderId',
+                         'participantIds', 'threadType', 'groupName',
+                         'groupAvatarUrl', 'groupAvatarMediaPath', 'groupAvatarMediaVersion',
+                         'adminIds', 'createdBy', 'disappearingSeconds',
+                         'allowMembersEditInfo', 'allowMembersSendMessages', 'allowMembersAddMembers',
+                         'unreadUids',
+                         'lastMessageText', 'lastMessageSenderId',
                          'lastMessageStatus', 'lastMessageAt', 'typingUid', 'unreadBy', 'unreadCount',
                          'createdAt', 'updatedAt'
                        ]) &&
                        isValidChatThread(incoming()) &&
-                       isNotBlockedBetween(request.auth.uid, otherParticipant(incoming().participantIds, request.auth.uid));
+                       (
+                         (isGroupThread(incoming()) &&
+                          incoming().participantIds.size() >= 2 &&
+                          'threadType' in incoming() && incoming().threadType == 'GROUP' &&
+                          'adminIds' in incoming() && request.auth.uid in incoming().adminIds &&
+                          'createdBy' in incoming() && incoming().createdBy == request.auth.uid) ||
+                         (!isGroupThread(incoming()) &&
+                          incoming().participantIds.size() == 2 &&
+                          isNotBlockedBetween(request.auth.uid, otherParticipant(incoming().participantIds, request.auth.uid)))
+                       );
 
       allow update: if isValidId(chatId) &&
+                       request.auth != null &&
+                       request.auth.uid in existing().participantIds &&
+                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+                       (!('threadType' in existing()) || incoming().threadType == existing().threadType) &&
                        isNotBanned() &&
                        isValidChatThread(incoming()) &&
-                       request.auth.uid in existing().participantIds &&
-                       incoming().participantIds == existing().participantIds &&
-                       (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly([
-                         'lastMessageText', 'lastMessageSenderId', 'lastMessageStatus', 'lastMessageAt',
-                         'typingUid', 'unreadBy', 'unreadCount', 'updatedAt'
-                       ]);
+                       (
+                         (incoming().participantIds == existing().participantIds &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'lastMessageText', 'lastMessageSenderId', 'lastMessageStatus', 'lastMessageAt',
+                            'typingUid', 'unreadBy', 'unreadCount', 'unreadUids', 'updatedAt'
+                          ]) &&
+                          (!isGroupThread(existing()) ||
+                           !incoming().diff(existing()).affectedKeys().hasAny(['lastMessageText', 'lastMessageSenderId']) ||
+                           !('allowMembersSendMessages' in existing()) ||
+                           existing().allowMembersSendMessages == true ||
+                           ('adminIds' in existing() && request.auth.uid in existing().adminIds))) ||
+                         (isGroupThread(existing()) && (
+                           (incoming().participantIds == existing().participantIds &&
+                            (!('allowMembersEditInfo' in existing()) ||
+                             existing().allowMembersEditInfo == true ||
+                             ('adminIds' in existing() && request.auth.uid in existing().adminIds)) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'groupName', 'groupAvatarUrl', 'groupAvatarMediaPath', 'groupAvatarMediaVersion',
+                              'disappearingSeconds', 'updatedAt'
+                            ])) ||
+                           (incoming().participantIds == existing().participantIds &&
+                            ('adminIds' in existing() && request.auth.uid in existing().adminIds) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'allowMembersEditInfo', 'allowMembersSendMessages', 'allowMembersAddMembers',
+                              'disappearingSeconds', 'adminIds', 'updatedAt'
+                            ])) ||
+                           (incoming().participantIds.hasAll(existing().participantIds) &&
+                            (!('allowMembersAddMembers' in existing()) ||
+                             existing().allowMembersAddMembers == true ||
+                             ('adminIds' in existing() && request.auth.uid in existing().adminIds)) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['participantIds', 'updatedAt'])) ||
+                           (!(request.auth.uid in incoming().participantIds) &&
+                            existing().participantIds.hasAll(incoming().participantIds) &&
+                            incoming().participantIds.size() == existing().participantIds.size() - 1 &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['participantIds', 'adminIds', 'updatedAt']))
+                         ))
+                       );
 
       allow delete: if isValidId(chatId) && isAdmin();
 
@@ -441,23 +509,31 @@ service cloud.firestore {
                            'viewOnce', 'openedByReceiver', 'openedAt', 'deleted',
                            'edited', 'editedAt', 'starred', 'pinned', 'translation',
                            'replyToId', 'replyToText', 'replyToSenderName',
-                           'clientTempId', 'status', 'createdAt', 'deliveredAt', 'readAt'
+                           'clientTempId', 'status', 'expiresAt', 'createdAt', 'deliveredAt', 'readAt'
                          ]) &&
                          (!('openedByReceiver' in incoming()) || incoming().openedByReceiver == false) &&
                          isValidChatMessage(incoming(), chatId) &&
                          exists(/databases/$(database)/documents/chats/$(chatId)) &&
                          request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds &&
                          incoming().participantIds == get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds &&
-                         isNotBlockedBetween(request.auth.uid, otherParticipant(incoming().participantIds, request.auth.uid));
+                         (
+                           isGroupThread(get(/databases/$(database)/documents/chats/$(chatId)).data)
+                             ? (!('allowMembersSendMessages' in get(/databases/$(database)/documents/chats/$(chatId)).data) ||
+                                get(/databases/$(database)/documents/chats/$(chatId)).data.allowMembersSendMessages == true ||
+                                ('adminIds' in get(/databases/$(database)/documents/chats/$(chatId)).data &&
+                                 request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.adminIds))
+                             : isNotBlockedBetween(request.auth.uid, otherParticipant(incoming().participantIds, request.auth.uid))
+                         );
 
         allow update: if isValidId(chatId) &&
                          isValidId(messageId) &&
-                         isNotBanned() &&
-                         isValidChatMessage(incoming(), chatId) &&
+                         request.auth != null &&
                          request.auth.uid in existing().participantIds &&
                          incoming().senderId == existing().senderId &&
                          incoming().clientTempId == existing().clientTempId &&
                          incoming().createdAt == existing().createdAt &&
+                         isNotBanned() &&
+                         isValidChatMessage(incoming(), chatId) &&
                          (
                            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'deliveredAt', 'readAt', 'starred', 'pinned', 'translation']) ||
                            (existing().senderId != request.auth.uid &&
@@ -466,15 +542,18 @@ service cloud.firestore {
                             (!('openedByReceiver' in existing()) || existing().openedByReceiver == false) &&
                             incoming().openedByReceiver == true &&
                             incoming().diff(existing()).affectedKeys().hasOnly(['openedByReceiver', 'openedAt', 'status', 'deliveredAt', 'readAt'])) ||
-                           (existing().senderId == request.auth.uid &&
-                            (!('deleted' in existing()) || existing().deleted != true) &&
-                            (!('viewOnce' in existing()) || existing().viewOnce != true) &&
-                            incoming().edited == true &&
-                            incoming().text.size() >= 1 &&
-                            incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited', 'editedAt', 'translation'])) ||
-                           ((existing().senderId == request.auth.uid || isAdmin()) &&
-                            incoming().deleted == true &&
-                            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'text', 'imageUrl', 'mediaDocPath', 'messageType', 'translation', 'pinned', 'starred']))
+                           (existing().senderId == request.auth.uid && (
+                            ((!('deleted' in existing()) || existing().deleted != true) &&
+                             (!('viewOnce' in existing()) || existing().viewOnce != true) &&
+                             incoming().edited == true &&
+                             incoming().text.size() >= 1 &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited', 'editedAt', 'translation'])) ||
+                            (incoming().deleted == true &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'text', 'imageUrl', 'mediaDocPath', 'messageType', 'translation', 'pinned', 'starred']))
+                           )) ||
+                           (incoming().deleted == true &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'text', 'imageUrl', 'mediaDocPath', 'messageType', 'translation', 'pinned', 'starred']) &&
+                            isAdmin())
                          );
 
         allow delete: if isValidId(chatId) &&
@@ -499,7 +578,10 @@ service cloud.firestore {
                          isValidMediaBlob(incoming()) &&
                          exists(/databases/$(database)/documents/chats/$(chatId)) &&
                          request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds &&
-                         isNotBlockedBetween(request.auth.uid, otherParticipant(get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds, request.auth.uid));
+                         (
+                           isGroupThread(get(/databases/$(database)/documents/chats/$(chatId)).data) ||
+                           isNotBlockedBetween(request.auth.uid, otherParticipant(get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds, request.auth.uid))
+                         );
         allow update: if false;
         allow delete: if isValidId(chatId) && isValidId(mediaId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
       }

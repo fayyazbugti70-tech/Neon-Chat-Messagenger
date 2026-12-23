@@ -238,11 +238,12 @@ class NeonChatViewModel(
     }
 
     fun resolvePartnerUidForChat(chatId: String): String {
-        val fromThreads = (chatsState.value as? UiState.Success)?.data
-            ?.firstOrNull { it.id == chatId }
-            ?.partnerUid(currentUserId)
-            .orEmpty()
-        if (fromThreads.isNotBlank()) return fromThreads
+        val thread = (chatsState.value as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
+            ?: _pendingCreatedChats.value[chatId]
+            ?: _cachedChats.value.firstOrNull { it.id == chatId }
+        if (thread != null) {
+            return if (thread.isGroup) "" else thread.partnerUid(currentUserId)
+        }
         val parts = chatId.split("__")
         if (parts.size == 2) {
             return if (parts[0] == currentUserId) parts[1] else if (parts[1] == currentUserId) parts[0] else ""
@@ -252,6 +253,16 @@ class NeonChatViewModel(
 
     fun canOpenChatById(chatId: String): ChatAccessStatus {
         val partnerUid = resolvePartnerUidForChat(chatId)
+        if (partnerUid.isBlank()) {
+            return ChatAccessStatus(
+                allowed = true,
+                message = "",
+                disableCalls = false,
+                disableVoice = false,
+                disableMedia = false,
+                disableMessages = false,
+            )
+        }
         return canOpenChat(currentUserId, partnerUid, blockedByMap.value)
     }
 
@@ -274,6 +285,7 @@ class NeonChatViewModel(
                 lastMessageSenderId = "",
                 lastMessageStatus = "",
                 unreadBy = "",
+                unreadUids = emptyList(),
                 unreadCount = 0L,
             )
         } else {
@@ -290,36 +302,73 @@ class NeonChatViewModel(
             val blockedByNow = blockedByMap.value
             val iBlockedNow = iBlockedUids.value
             threads.forEach { thread ->
-                val partner = thread.partnerUid(currentUserId)
-                profileCache.ensureListening(partner)
-                val isBlockedEither = isUserBlockedBy(currentUserId, partner, blockedByNow) || partner in iBlockedNow
-                if (!isBlockedEither &&
-                    _isAppForeground.value &&
-                    thread.lastMessageSenderId.isNotBlank() &&
-                    thread.lastMessageSenderId != currentUserId &&
-                    (thread.lastMessageStatus == "sent" || thread.lastMessageStatus.isBlank()) &&
-                    thread.id != _activeChatId.value
-                ) {
-                    val ackKey = "${thread.id}:${thread.lastMessageAt?.seconds ?: 0L}:${thread.lastMessageText}"
-                    if (deliveredAckKeys.add(ackKey)) {
-                        viewModelScope.launch { repository.markChatDelivered(thread) }
+                if (thread.isGroup) {
+                    thread.participantIds.filter { it != currentUserId }.forEach { memberUid ->
+                        profileCache.ensureListening(memberUid)
                     }
-                }
-                if (!isBlockedEither &&
-                    initialChatsLoaded &&
-                    thread.unreadBy == currentUserId &&
-                    thread.unreadCount > 0L
-                ) {
-                    val senderName = profileCache.get(thread.lastMessageSenderId)?.displayName ?: "Neon Chat"
-                    if (thread.id != _activeChatId.value && (myProfileState.value as? UiState.Success)?.data?.notificationsEnabled != false) {
-                        NeonNotifications.showNotification(
-                            context = appContext,
-                            channelId = NeonNotifications.CHANNEL_MESSAGES,
-                            title = senderName,
-                            body = thread.lastMessageText.ifBlank { "New message" },
-                            notificationId = thread.id.hashCode(),
-                            deepLinkRoute = "chat/${thread.id}",
-                        )
+                    if (_isAppForeground.value &&
+                        thread.lastMessageSenderId.isNotBlank() &&
+                        thread.lastMessageSenderId != currentUserId &&
+                        (thread.lastMessageStatus == "sent" || thread.lastMessageStatus.isBlank()) &&
+                        thread.id != _activeChatId.value
+                    ) {
+                        val ackKey = "${thread.id}:${thread.lastMessageAt?.seconds ?: 0L}:${thread.lastMessageText}"
+                        if (deliveredAckKeys.add(ackKey)) {
+                            viewModelScope.launch { repository.markChatDelivered(thread) }
+                        }
+                    }
+                    if (initialChatsLoaded &&
+                        thread.hasUnreadFor(currentUserId) &&
+                        thread.lastMessageSenderId.isNotBlank() &&
+                        thread.lastMessageSenderId != currentUserId &&
+                        thread.id !in chatPrefsState.value.mutedChatIds
+                    ) {
+                        val groupTitle = thread.resolvedTitle(profileCache.profiles.value, currentUserId)
+                        val senderName = profileCache.get(thread.lastMessageSenderId)?.displayName?.ifBlank { "Member" } ?: "Member"
+                        val bodyText = "$senderName: ${thread.lastMessageText.ifBlank { "New message" }}"
+                        if (thread.id != _activeChatId.value && (myProfileState.value as? UiState.Success)?.data?.notificationsEnabled != false) {
+                            NeonNotifications.showNotification(
+                                context = appContext,
+                                channelId = NeonNotifications.CHANNEL_MESSAGES,
+                                title = groupTitle,
+                                body = bodyText,
+                                notificationId = thread.id.hashCode(),
+                                deepLinkRoute = "chat/${thread.id}",
+                            )
+                        }
+                    }
+                } else {
+                    val partner = thread.partnerUid(currentUserId)
+                    profileCache.ensureListening(partner)
+                    val isBlockedEither = isUserBlockedBy(currentUserId, partner, blockedByNow) || partner in iBlockedNow
+                    if (!isBlockedEither &&
+                        _isAppForeground.value &&
+                        thread.lastMessageSenderId.isNotBlank() &&
+                        thread.lastMessageSenderId != currentUserId &&
+                        (thread.lastMessageStatus == "sent" || thread.lastMessageStatus.isBlank()) &&
+                        thread.id != _activeChatId.value
+                    ) {
+                        val ackKey = "${thread.id}:${thread.lastMessageAt?.seconds ?: 0L}:${thread.lastMessageText}"
+                        if (deliveredAckKeys.add(ackKey)) {
+                            viewModelScope.launch { repository.markChatDelivered(thread) }
+                        }
+                    }
+                    if (!isBlockedEither &&
+                        initialChatsLoaded &&
+                        thread.unreadBy == currentUserId &&
+                        thread.unreadCount > 0L
+                    ) {
+                        val senderName = profileCache.get(thread.lastMessageSenderId)?.displayName ?: "Neon Chat"
+                        if (thread.id != _activeChatId.value && (myProfileState.value as? UiState.Success)?.data?.notificationsEnabled != false) {
+                            NeonNotifications.showNotification(
+                                context = appContext,
+                                channelId = NeonNotifications.CHANNEL_MESSAGES,
+                                title = senderName,
+                                body = thread.lastMessageText.ifBlank { "New message" },
+                                notificationId = thread.id.hashCode(),
+                                deepLinkRoute = "chat/${thread.id}",
+                            )
+                        }
                     }
                 }
             }
@@ -587,21 +636,24 @@ class NeonChatViewModel(
     ) { chatId, serverState, pendingMap, currentBlockedByMap, prefs ->
         if (chatId.isNullOrBlank()) return@combine UiState.Success(emptyList())
         val partnerUid = resolvePartnerUidForChat(chatId)
-        if (isUserBlockedBy(currentUserId, partnerUid, currentBlockedByMap)) {
+        if (partnerUid.isNotBlank() && isUserBlockedBy(currentUserId, partnerUid, currentBlockedByMap)) {
             return@combine UiState.Success(emptyList())
         }
         val cutoffMs = prefs.deletedChatCutoffsMs[chatId] ?: 0L
+        val nowMs = System.currentTimeMillis()
         when (serverState) {
             is UiState.Success -> {
-                val visibleServer = if (cutoffMs > 0L) {
-                    serverState.data.filter { msg ->
+                val visibleServer = serverState.data.filter { msg ->
+                    val createdOk = if (cutoffMs > 0L) {
                         val createdMs = msg.createdAt?.toDate()?.time
                         createdMs == null || createdMs > cutoffMs
-                    }
-                } else {
-                    serverState.data
+                    } else true
+                    val notExpired = msg.expiresAt?.toDate()?.time?.let { it > nowMs } != false
+                    createdOk && notExpired
                 }
-                val pending = pendingMap[chatId].orEmpty()
+                val pending = pendingMap[chatId].orEmpty().filter { msg ->
+                    msg.expiresAt?.toDate()?.time?.let { it > nowMs } != false
+                }
                 val merged = mergeMessagesWithDedup(visibleServer, pending)
                 // Clean up pending items that arrived from server
                 val serverIds = serverState.data.map { it.clientTempId }.toSet()
@@ -847,7 +899,7 @@ class NeonChatViewModel(
             return
         }
         val existingThread = (chatsState.value as? UiState.Success)?.data?.firstOrNull {
-            partnerUid in it.participantIds
+            !it.isGroup && partnerUid in it.participantIds
         }
         if (existingThread == null && partnerUid in iBlockedUids.value) {
             _toastEvents.tryEmit("Blocked: chat cannot be started while blocked.")
@@ -871,6 +923,198 @@ class NeonChatViewModel(
         }
     }
 
+    fun createGroupChat(
+        groupName: String,
+        memberUids: List<String>,
+        avatarUri: Uri? = null,
+        disappearingSeconds: Long = 0L,
+        allowMembersEditInfo: Boolean = true,
+        allowMembersSendMessages: Boolean = true,
+        allowMembersAddMembers: Boolean = true,
+        onError: (String) -> Unit = {},
+        onCreated: (String) -> Unit = {},
+    ) {
+        if (_bannedState.value != null && !isAdmin) {
+            val msg = "Cannot create group: account is banned."
+            _toastEvents.tryEmit(msg)
+            onError(msg)
+            return
+        }
+        val cleanMembers = memberUids.filter { it.isNotBlank() && it != currentUserId }.distinct()
+        if (cleanMembers.isEmpty()) {
+            val msg = "Select at least 1 member."
+            _toastEvents.tryEmit(msg)
+            onError(msg)
+            return
+        }
+        viewModelScope.launch {
+            try {
+                var compressedAvatar: CompressedImageResult? = null
+                if (avatarUri != null) {
+                    _uploadProgress.value = "Preparing group photo…"
+                    val compRes = ImageCompressor.compressUri(appContext, avatarUri, MAX_DIM_AVATAR)
+                    if (compRes.isFailure) {
+                        val msg = compRes.exceptionOrNull()?.message ?: "Could not process group photo."
+                        _uploadProgress.value = null
+                        _toastEvents.tryEmit(msg)
+                        onError(msg)
+                        return@launch
+                    }
+                    compressedAvatar = compRes.getOrNull()
+                }
+                _uploadProgress.value = "Creating group…"
+                repository.createGroupChat(
+                    groupName = groupName,
+                    memberUids = cleanMembers,
+                    compressedAvatar = compressedAvatar,
+                    disappearingSeconds = disappearingSeconds,
+                    allowMembersEditInfo = allowMembersEditInfo,
+                    allowMembersSendMessages = allowMembersSendMessages,
+                    allowMembersAddMembers = allowMembersAddMembers,
+                ).onSuccess { createdThread ->
+                    if (compressedAvatar != null && createdThread.groupAvatarMediaPath.isNotBlank()) {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                val bmp = BitmapFactory.decodeByteArray(compressedAvatar.bytes, 0, compressedAvatar.bytes.size)
+                                if (bmp != null) {
+                                    val cacheKey = buildMediaCacheKey(
+                                        createdThread.groupAvatarMediaPath,
+                                        createdThread.groupAvatarMediaVersion,
+                                        0L,
+                                    )
+                                    MediaCache.put(appContext, createdThread.groupAvatarMediaPath, cacheKey, bmp, compressedAvatar.bytes)
+                                }
+                            }
+                        }
+                    }
+                    cleanMembers.forEach { profileCache.ensureListening(it) }
+                    chatPrefs.restoreDeletedChat(createdThread.id)
+                    _pendingCreatedChats.value = _pendingCreatedChats.value + (createdThread.id to createdThread)
+                    _activeChatId.value = createdThread.id
+                    _toastEvents.tryEmit("Group created!")
+                    onCreated(createdThread.id)
+                }.onFailure { err ->
+                    val msg = extractFirestoreMessage(err, "Could not create group right now.")
+                    _toastEvents.tryEmit(msg)
+                    onError(msg)
+                }
+            } finally {
+                _uploadProgress.value = null
+            }
+        }
+    }
+
+    fun updateGroupInfo(
+        chat: ChatThread,
+        groupName: String? = null,
+        disappearingSeconds: Long? = null,
+        avatarUri: Uri? = null,
+        onDone: () -> Unit = {},
+    ) {
+        if (!chat.isGroup) return
+        if (!chat.allowMembersEditInfo && !chat.isAdmin(currentUserId)) {
+            _toastEvents.tryEmit("Only group admins can edit group info.")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                var compressed: CompressedImageResult? = null
+                if (avatarUri != null) {
+                    _uploadProgress.value = "Updating group photo…"
+                    val compRes = ImageCompressor.compressUri(appContext, avatarUri, MAX_DIM_AVATAR)
+                    if (compRes.isFailure) {
+                        _toastEvents.tryEmit(compRes.exceptionOrNull()?.message ?: "Could not process photo.")
+                        return@launch
+                    }
+                    compressed = compRes.getOrNull()
+                }
+                repository.updateGroupInfo(
+                    chatId = chat.id,
+                    groupName = groupName,
+                    disappearingSeconds = disappearingSeconds,
+                    compressedAvatar = compressed,
+                    currentAvatarVersion = chat.groupAvatarMediaVersion,
+                ).onSuccess {
+                    _toastEvents.tryEmit("Group updated")
+                    onDone()
+                }.onFailure { err ->
+                    _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not update group."))
+                }
+            } finally {
+                _uploadProgress.value = null
+            }
+        }
+    }
+
+    fun updateGroupPermissions(
+        chat: ChatThread,
+        allowMembersEditInfo: Boolean,
+        allowMembersSendMessages: Boolean,
+        allowMembersAddMembers: Boolean,
+        disappearingSeconds: Long,
+        onDone: () -> Unit = {},
+    ) {
+        if (!chat.isGroup || !chat.isAdmin(currentUserId)) {
+            _toastEvents.tryEmit("Only group admins can update permissions.")
+            return
+        }
+        viewModelScope.launch {
+            repository.updateGroupPermissions(
+                chatId = chat.id,
+                allowMembersEditInfo = allowMembersEditInfo,
+                allowMembersSendMessages = allowMembersSendMessages,
+                allowMembersAddMembers = allowMembersAddMembers,
+                disappearingSeconds = disappearingSeconds,
+            ).onSuccess {
+                _toastEvents.tryEmit("Group permissions saved")
+                onDone()
+            }.onFailure { err ->
+                _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not update permissions."))
+            }
+        }
+    }
+
+    fun addGroupMembers(
+        chat: ChatThread,
+        newMemberUids: List<String>,
+        onDone: () -> Unit = {},
+    ) {
+        if (!chat.isGroup) return
+        if (!chat.allowMembersAddMembers && !chat.isAdmin(currentUserId)) {
+            _toastEvents.tryEmit("Only group admins can add members.")
+            return
+        }
+        val toAdd = newMemberUids.filter { it.isNotBlank() && it !in chat.participantIds }.distinct()
+        if (toAdd.isEmpty()) return
+        viewModelScope.launch {
+            repository.addGroupMembers(chat.id, chat.participantIds, toAdd)
+                .onSuccess {
+                    toAdd.forEach { profileCache.ensureListening(it) }
+                    _toastEvents.tryEmit("Added ${toAdd.size} member(s)")
+                    onDone()
+                }
+                .onFailure { err ->
+                    _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not add members."))
+                }
+        }
+    }
+
+    fun leaveGroup(chat: ChatThread, onLeft: () -> Unit = {}) {
+        if (!chat.isGroup) return
+        viewModelScope.launch {
+            repository.leaveGroup(chat.id, chat.participantIds, chat.adminIds)
+                .onSuccess {
+                    _pendingCreatedChats.value = _pendingCreatedChats.value - chat.id
+                    if (_activeChatId.value == chat.id) _activeChatId.value = null
+                    _toastEvents.tryEmit("Left group")
+                    onLeft()
+                }
+                .onFailure { err ->
+                    _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not leave group."))
+                }
+        }
+    }
+
     fun addChatByUsername(
         rawUsername: String,
         onOpenChat: (String) -> Unit,
@@ -890,7 +1134,7 @@ class NeonChatViewModel(
             return
         }
         val existingThreads = (chatsState.value as? UiState.Success)?.data.orEmpty()
-        val existingPartnerUids = existingThreads.map { it.partnerUid(currentUserId) }.toSet()
+        val existingPartnerUids = existingThreads.filterNot { it.isGroup }.map { it.partnerUid(currentUserId) }.toSet()
         val existingChatUsernames = existingPartnerUids.mapNotNull { uid ->
             profileCache.get(uid)?.let { prof ->
                 prof.usernameLower.ifBlank { prof.username.trim().removePrefix("@").lowercase() }
@@ -1002,17 +1246,25 @@ class NeonChatViewModel(
             _toastEvents.tryEmit("Cannot send: account is banned or signed out.")
             return
         }
-        val partnerUid = chat.partnerUid(currentUserId)
-        val actionType = if (imageUri != null) "media" else "message"
-        val guard = guardOutgoingAction(actionType, currentUserId, partnerUid, blockedByMap.value) { Unit }
-        if (guard is OutgoingActionResult.Blocked) {
-            _toastEvents.tryEmit(guard.reason)
-            return
+        if (chat.isGroup) {
+            if (!chat.allowMembersSendMessages && !chat.isAdmin(currentUserId)) {
+                _toastEvents.tryEmit("Only admins can send messages in this group.")
+                return
+            }
+        } else {
+            val partnerUid = chat.partnerUid(currentUserId)
+            val actionType = if (imageUri != null) "media" else "message"
+            val guard = guardOutgoingAction(actionType, currentUserId, partnerUid, blockedByMap.value) { Unit }
+            if (guard is OutgoingActionResult.Blocked) {
+                _toastEvents.tryEmit(guard.reason)
+                return
+            }
+            if (partnerUid in iBlockedUids.value) {
+                _toastEvents.tryEmit("Blocked: message, photo, or voice note cannot go through")
+                return
+            }
         }
-        if (partnerUid in iBlockedUids.value) {
-            _toastEvents.tryEmit("Blocked: message, photo, or voice note cannot go through")
-            return
-        }
+        val partnerUidForErr = if (chat.isGroup) "" else chat.partnerUid(currentUserId)
         val tempId = "tmp_${UUID.randomUUID().toString().take(12)}"
         val replyId = replyTo?.id.orEmpty()
         val replySnippet = replyTo?.let {
@@ -1039,6 +1291,11 @@ class NeonChatViewModel(
 
             val liveSenderName = (myProfileState.value as? UiState.Success)?.data?.displayName?.ifBlank { initialDisplayName }
                 ?: initialDisplayName
+            val pendingExpiresAt = if (chat.disappearingSeconds > 0L) {
+                com.google.firebase.Timestamp(java.util.Date(System.currentTimeMillis() + chat.disappearingSeconds * 1000L))
+            } else {
+                null
+            }
             val pendingMsg = ChatMessage(
                 id = tempId,
                 chatId = chat.id,
@@ -1054,6 +1311,7 @@ class NeonChatViewModel(
                 replyToSenderName = replyToSenderName,
                 clientTempId = tempId,
                 status = "sending",
+                expiresAt = pendingExpiresAt,
                 localOrderMs = System.currentTimeMillis(),
                 localPendingMediaBytes = compressed?.bytes,
             )
@@ -1070,19 +1328,21 @@ class NeonChatViewModel(
                 replyToId = replyId,
                 replyToText = replySnippet,
                 replyToSenderName = replyToSenderName,
+                isGroup = chat.isGroup,
+                disappearingSeconds = chat.disappearingSeconds,
             )
             _uploadProgress.value = null
             if (result.isFailure) {
                 val err = result.exceptionOrNull()
                 val errMsg = err?.message.orEmpty()
-                val isBlockedErr = errMsg.contains("Blocked", ignoreCase = true) ||
-                    (err as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                val isBlockedErr = !chat.isGroup && (errMsg.contains("Blocked", ignoreCase = true) ||
+                    (err as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED)
                 if (isBlockedErr) {
                     val current = _pendingMessagesByChat.value[chat.id].orEmpty()
                     _pendingMessagesByChat.value = _pendingMessagesByChat.value +
                         (chat.id to current.filterNot { it.clientTempId == tempId })
                     _toastEvents.tryEmit(
-                        if (errMsg.contains("You have been blocked", ignoreCase = true) || isBlockedBy(partnerUid)) {
+                        if (errMsg.contains("You have been blocked", ignoreCase = true) || isBlockedBy(partnerUidForErr)) {
                             "You have been blocked"
                         } else {
                             "Blocked: message, photo, or voice note cannot go through"
@@ -1097,15 +1357,15 @@ class NeonChatViewModel(
     }
 
     fun retryMessage(chat: ChatThread, pendingMsg: ChatMessage) {
-        val partnerUid = chat.partnerUid(currentUserId)
-        if (isBlockedBy(partnerUid)) {
+        val partnerUid = if (chat.isGroup) "" else chat.partnerUid(currentUserId)
+        if (!chat.isGroup && isBlockedBy(partnerUid)) {
             val current = _pendingMessagesByChat.value[chat.id].orEmpty()
             _pendingMessagesByChat.value = _pendingMessagesByChat.value +
                 (chat.id to current.filterNot { it.clientTempId == pendingMsg.clientTempId })
             _toastEvents.tryEmit("You have been blocked")
             return
         }
-        if (partnerUid in iBlockedUids.value) {
+        if (!chat.isGroup && partnerUid in iBlockedUids.value) {
             val current = _pendingMessagesByChat.value[chat.id].orEmpty()
             _pendingMessagesByChat.value = _pendingMessagesByChat.value +
                 (chat.id to current.filterNot { it.clientTempId == pendingMsg.clientTempId })
@@ -1125,11 +1385,13 @@ class NeonChatViewModel(
                 replyToId = pendingMsg.replyToId,
                 replyToText = pendingMsg.replyToText,
                 replyToSenderName = pendingMsg.replyToSenderName,
+                isGroup = chat.isGroup,
+                disappearingSeconds = chat.disappearingSeconds,
             )
             if (result.isFailure) {
                 val err = result.exceptionOrNull()
-                if (err?.message.orEmpty().contains("Blocked", ignoreCase = true) ||
-                    (err as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                if (!chat.isGroup && (err?.message.orEmpty().contains("Blocked", ignoreCase = true) ||
+                        (err as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED)
                 ) {
                     val current = _pendingMessagesByChat.value[chat.id].orEmpty()
                     _pendingMessagesByChat.value = _pendingMessagesByChat.value +
@@ -1180,15 +1442,22 @@ class NeonChatViewModel(
             _toastEvents.tryEmit("Cannot send: account is banned or signed out.")
             return
         }
-        val partnerUid = chat.partnerUid(currentUserId)
-        val guard = guardOutgoingAction("voice", currentUserId, partnerUid, blockedByMap.value) { Unit }
-        if (guard is OutgoingActionResult.Blocked) {
-            _toastEvents.tryEmit(guard.reason)
-            return
-        }
-        if (partnerUid in iBlockedUids.value) {
-            _toastEvents.tryEmit("Blocked: message, photo, or voice note cannot go through")
-            return
+        val partnerUid = if (chat.isGroup) "" else chat.partnerUid(currentUserId)
+        if (chat.isGroup) {
+            if (!chat.allowMembersSendMessages && !chat.isAdmin(currentUserId)) {
+                _toastEvents.tryEmit("Only admins can send messages in this group.")
+                return
+            }
+        } else {
+            val guard = guardOutgoingAction("voice", currentUserId, partnerUid, blockedByMap.value) { Unit }
+            if (guard is OutgoingActionResult.Blocked) {
+                _toastEvents.tryEmit(guard.reason)
+                return
+            }
+            if (partnerUid in iBlockedUids.value) {
+                _toastEvents.tryEmit("Blocked: message, photo, or voice note cannot go through")
+                return
+            }
         }
         val tempId = "tmp_v_${UUID.randomUUID().toString().take(10)}"
         val liveSenderName = (myProfileState.value as? UiState.Success)?.data?.displayName?.ifBlank { initialDisplayName }
@@ -1202,14 +1471,16 @@ class NeonChatViewModel(
                 senderName = liveSenderName,
                 voice = voice,
                 viewOnce = viewOnce,
+                isGroup = chat.isGroup,
+                disappearingSeconds = chat.disappearingSeconds,
             )
             _uploadProgress.value = null
             res.onFailure { err ->
                 val errMsg = err.message.orEmpty()
-                val msg = if (errMsg.contains("You have been blocked", ignoreCase = true) || isBlockedBy(partnerUid)) {
+                val msg = if (!chat.isGroup && (errMsg.contains("You have been blocked", ignoreCase = true) || isBlockedBy(partnerUid))) {
                     "You have been blocked"
-                } else if (errMsg.contains("Blocked", ignoreCase = true) ||
-                    (err as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+                } else if (!chat.isGroup && (errMsg.contains("Blocked", ignoreCase = true) ||
+                        (err as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED)
                 ) {
                     "Blocked: message, photo, or voice note cannot go through"
                 } else {
@@ -1300,15 +1571,22 @@ class NeonChatViewModel(
     }
 
     fun forwardMessagesToChat(targetChat: ChatThread, messages: List<ChatMessage>) {
-        val partnerUid = targetChat.partnerUid(currentUserId)
-        val guard = guardOutgoingAction("message", currentUserId, partnerUid, blockedByMap.value) { Unit }
-        if (guard is OutgoingActionResult.Blocked) {
-            _toastEvents.tryEmit(guard.reason)
-            return
-        }
-        if (partnerUid in iBlockedUids.value) {
-            _toastEvents.tryEmit("Blocked: message, photo, or voice note cannot go through")
-            return
+        if (targetChat.isGroup) {
+            if (!targetChat.allowMembersSendMessages && !targetChat.isAdmin(currentUserId)) {
+                _toastEvents.tryEmit("Only admins can send messages in that group.")
+                return
+            }
+        } else {
+            val partnerUid = targetChat.partnerUid(currentUserId)
+            val guard = guardOutgoingAction("message", currentUserId, partnerUid, blockedByMap.value) { Unit }
+            if (guard is OutgoingActionResult.Blocked) {
+                _toastEvents.tryEmit(guard.reason)
+                return
+            }
+            if (partnerUid in iBlockedUids.value) {
+                _toastEvents.tryEmit("Blocked: message, photo, or voice note cannot go through")
+                return
+            }
         }
         val forwardable = messages.filter { !it.deleted && !it.viewOnce && it.text.isNotBlank() }
         if (forwardable.isEmpty()) {
@@ -1326,6 +1604,8 @@ class NeonChatViewModel(
                     text = msg.text,
                     clientTempId = tempId,
                     senderName = senderName,
+                    isGroup = targetChat.isGroup,
+                    disappearingSeconds = targetChat.disappearingSeconds,
                 )
             }
             _toastEvents.tryEmit("Forwarded ${forwardable.size} message(s)")
@@ -1357,8 +1637,11 @@ class NeonChatViewModel(
     }
 
     fun markChatsUnread(chatIds: Collection<String>) {
+        val threadsById = (chatsState.value as? UiState.Success)?.data?.associateBy { it.id }.orEmpty()
         viewModelScope.launch {
-            chatIds.forEach { repository.markChatUnread(it) }
+            chatIds.forEach { id ->
+                repository.markChatUnread(id, isGroup = threadsById[id]?.isGroup == true)
+            }
             _toastEvents.tryEmit("Marked as unread")
         }
     }
@@ -1579,6 +1862,11 @@ class NeonChatViewModel(
         rotationDeg: Int = 0,
         cropContain: Boolean = true,
         audience: String = "CONTACTS",
+        trimStartMs: Long = 0L,
+        trimEndMs: Long = Long.MAX_VALUE,
+        durationMs: Long = 0L,
+        muteVideo: Boolean = false,
+        customAudioUri: Uri? = null,
         onError: (String) -> Unit = {},
         onDone: () -> Unit = {},
     ) {
@@ -1590,7 +1878,19 @@ class NeonChatViewModel(
         }
         viewModelScope.launch {
             _uploadProgress.value = "Preparing story video…"
-            val prep = ImageCompressor.prepareStoryVideo(appContext, uri)
+            val processedUri = com.example.data.VideoTrimMuxer.processStoryVideo(
+                context = appContext,
+                sourceUri = uri,
+                trimStartMs = trimStartMs,
+                trimEndMs = trimEndMs,
+                durationMs = durationMs,
+                muteVideo = muteVideo,
+                customAudioUri = customAudioUri,
+            )
+            val prep = ImageCompressor.prepareStoryVideo(appContext, processedUri)
+            if (processedUri != uri && processedUri.scheme == "file") {
+                processedUri.path?.let { runCatching { java.io.File(it).delete() } }
+            }
             if (prep.isFailure) {
                 val msg = prep.exceptionOrNull()?.message ?: "Video cannot be uploaded."
                 _uploadProgress.value = null

@@ -683,3 +683,150 @@ test("profileCompleted persistence and admin-only banReason rules", async () => 
   );
 });
 
+test("Group chats route messages, photos, and voice strictly to group members and enforce permissions", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieUid = "charlie_789";
+  const charlieDb = testEnv.authenticatedContext(charlieUid).firestore();
+  const outsiderDb = testEnv.authenticatedContext("eve_999").firestore();
+  const now = pastDate();
+  const groupMembers = [ALICE_UID, BOB_UID, charlieUid];
+
+  // Alice creates a 3-member group chat with disappearing messages & permissions
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("grp_1").set({
+      participantIds: groupMembers,
+      threadType: "GROUP",
+      groupName: "Weekend Squad",
+      groupAvatarUrl: "",
+      groupAvatarMediaPath: "",
+      groupAvatarMediaVersion: 0,
+      adminIds: [ALICE_UID],
+      createdBy: ALICE_UID,
+      disappearingSeconds: 86400,
+      allowMembersEditInfo: true,
+      allowMembersSendMessages: true,
+      allowMembersAddMembers: true,
+      unreadUids: [],
+      lastMessageText: "",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageStatus: "",
+      typingUid: "",
+      unreadBy: "",
+      unreadCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Synced group avatar media creation & chat update succeed for members, fail for outsiders
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("grp_1").collection("media").doc("grp_avatar_v1").set({
+      ownerId: ALICE_UID,
+      mimeType: "image/webp",
+      base64Data: "QUJDRA==",
+      byteSize: 4,
+      mediaVersion: 1,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("grp_1").update({
+      groupAvatarMediaPath: "chats/grp_1/media/grp_avatar_v1",
+      groupAvatarMediaVersion: 1,
+      updatedAt: pastDate(900),
+    })
+  );
+  await assertFails(outsiderDb.collection("chats").doc("grp_1").collection("media").doc("grp_avatar_v1").get());
+  await assertSucceeds(charlieDb.collection("chats").doc("grp_1").collection("media").doc("grp_avatar_v1").get());
+
+  // Group text/voice/photo message must include exact group participantIds
+  await assertSucceeds(
+    bobDb.collection("chats").doc("grp_1").collection("messages").doc("gm_1").set({
+      chatId: "grp_1",
+      senderId: BOB_UID,
+      senderName: "Bob",
+      participantIds: groupMembers,
+      text: "Hey squad!",
+      messageType: "TEXT",
+      clientTempId: "tmp_gm_1",
+      status: "sent",
+      expiresAt: futureDate(),
+      createdAt: now,
+    })
+  );
+
+  // Spoofing subset of members or outsider reading group message is denied
+  await assertFails(
+    bobDb.collection("chats").doc("grp_1").collection("messages").doc("gm_bad").set({
+      chatId: "grp_1",
+      senderId: BOB_UID,
+      participantIds: [ALICE_UID, BOB_UID],
+      text: "Leaked partial",
+      clientTempId: "tmp_gm_bad",
+      status: "sent",
+      createdAt: now,
+    })
+  );
+  await assertFails(outsiderDb.collection("chats").doc("grp_1").get());
+  await assertFails(outsiderDb.collection("chats").doc("grp_1").collection("messages").doc("gm_1").get());
+
+  // Admin can restrict sending to admins only; non-admin Bob is then blocked from sending messages
+  await assertFails(
+    bobDb.collection("chats").doc("grp_1").update({
+      allowMembersSendMessages: false,
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("grp_1").update({
+      allowMembersSendMessages: false,
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    bobDb.collection("chats").doc("grp_1").collection("messages").doc("gm_2").set({
+      chatId: "grp_1",
+      senderId: BOB_UID,
+      participantIds: groupMembers,
+      text: "Should fail for non-admin",
+      clientTempId: "tmp_gm_2",
+      status: "sent",
+      createdAt: pastDate(400),
+    })
+  );
+  // Admin Alice can still send when admin-only send is active
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("grp_1").collection("messages").doc("gm_3").set({
+      chatId: "grp_1",
+      senderId: ALICE_UID,
+      participantIds: groupMembers,
+      text: "Admin announcement",
+      clientTempId: "tmp_gm_3",
+      status: "sent",
+      createdAt: pastDate(300),
+    })
+  );
+
+  // Add member dave_111 -> succeeds for Alice; non-member eve_999 still blocked
+  const daveUid = "dave_111";
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("grp_1").update({
+      participantIds: [...groupMembers, daveUid],
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertFails(outsiderDb.collection("chats").doc("grp_1").get());
+
+  // Charlie leaves the group voluntarily
+  await assertSucceeds(
+    charlieDb.collection("chats").doc("grp_1").update({
+      participantIds: [ALICE_UID, BOB_UID, daveUid],
+      adminIds: [ALICE_UID],
+      updatedAt: pastDate(100),
+    })
+  );
+});
+
+
+
