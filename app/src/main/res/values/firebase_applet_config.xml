@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <resources>
     <string name="firestore_database_id" translatable="false">ai-studio-android-neonchat-e2bee996-c56f-4076-87cf-2dc3a353eade</string>
+    <string name="recaptcha_site_key" translatable="false">6LeZDE8uAAAAAB8zQrmdtZDc3IoSTYF41EOPo43x</string>
 </resources>

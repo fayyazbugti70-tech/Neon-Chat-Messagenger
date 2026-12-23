@@ -115,6 +115,9 @@ class NeonChatViewModel(
     private val _uploadProgress = MutableStateFlow<String?>(null)
     val uploadProgress: StateFlow<String?> = _uploadProgress.asStateFlow()
 
+    private val _translatingMessages = MutableStateFlow<Map<String, String>>(emptyMap())
+    val translatingMessages: StateFlow<Map<String, String>> = _translatingMessages.asStateFlow()
+
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents = _toastEvents.asSharedFlow()
 
@@ -645,8 +648,8 @@ class NeonChatViewModel(
             is UiState.Success -> {
                 val visibleServer = serverState.data.filter { msg ->
                     val createdOk = if (cutoffMs > 0L) {
-                        val createdMs = msg.createdAt?.toDate()?.time
-                        createdMs == null || createdMs > cutoffMs
+                        val createdMs = msg.createdAt?.toDate()?.time ?: msg.localOrderMs
+                        createdMs > cutoffMs
                     } else true
                     val notExpired = msg.expiresAt?.toDate()?.time?.let { it > nowMs } != false
                     createdOk && notExpired
@@ -1521,16 +1524,38 @@ class NeonChatViewModel(
         selected: List<ChatMessage>,
         latestMessageId: String?,
     ) {
-        val mineIds = selected.filter { it.senderId == currentUserId && it.id.isNotBlank() && !it.id.startsWith("tmp_") }.map { it.id }
-        val otherIds = selected.filter { it.senderId != currentUserId && it.id.isNotBlank() }.map { it.id }
+        val pendingTempIds = selected.mapNotNull { it.clientTempId.takeIf(String::isNotBlank) }.toSet()
+        if (pendingTempIds.isNotEmpty()) {
+            val remainingPending = _pendingMessagesByChat.value[chatId].orEmpty()
+                .filterNot { it.clientTempId in pendingTempIds || it.id in pendingTempIds }
+            _pendingMessagesByChat.value = _pendingMessagesByChat.value + (chatId to remainingPending)
+        }
+
+        val alreadyDeletedIds = selected.filter { it.deleted && it.id.isNotBlank() }.map { it.id }
+        val alreadyDeletedMine = selected.filter {
+            it.deleted && (it.senderId == currentUserId || isAdmin) && it.id.isNotBlank() && !it.id.startsWith("tmp_")
+        }.map { it.id }
+
+        val activeMineIds = selected.filter {
+            !it.deleted && it.senderId == currentUserId && it.id.isNotBlank() && !it.id.startsWith("tmp_")
+        }.map { it.id }
+        val activeOtherIds = selected.filter { !it.deleted && it.senderId != currentUserId && it.id.isNotBlank() }.map { it.id }
+
+        val toHideLocally = (alreadyDeletedIds + activeOtherIds).distinct()
+        if (toHideLocally.isNotEmpty()) {
+            chatPrefs.hideMessages(toHideLocally)
+        }
+
         viewModelScope.launch {
-            if (mineIds.isNotEmpty()) {
-                val includesLatest = latestMessageId != null && latestMessageId in mineIds
-                repository.softDeleteMessages(chatId, mineIds, updateThreadPreview = includesLatest)
-                    .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not delete message.")) }
+            if (alreadyDeletedMine.isNotEmpty()) {
+                val includesLatest = latestMessageId != null && latestMessageId in alreadyDeletedMine
+                repository.hardDeleteMessages(chatId, alreadyDeletedMine, updateThreadPreview = includesLatest)
+                    .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not delete placeholder.")) }
             }
-            if (otherIds.isNotEmpty()) {
-                chatPrefs.hideMessages(otherIds)
+            if (activeMineIds.isNotEmpty()) {
+                val includesLatest = latestMessageId != null && latestMessageId in activeMineIds
+                repository.softDeleteMessages(chatId, activeMineIds, updateThreadPreview = includesLatest)
+                    .onFailure { err -> _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not delete message.")) }
             }
         }
     }
@@ -1613,19 +1638,44 @@ class NeonChatViewModel(
     }
 
     fun translateMessages(chatId: String, messages: List<ChatMessage>, targetLang: String) {
-        val targets = messages.filter { !it.deleted && !it.viewOnce && it.text.isNotBlank() }
+        val targets = messages.filter {
+            !it.deleted && !it.viewOnce && it.id.isNotBlank() && !it.id.startsWith("tmp_") &&
+                ((it.messageType == "VOICE" && it.mediaDocPath.isNotBlank()) || it.text.isNotBlank())
+        }
         if (targets.isEmpty()) {
             _toastEvents.tryEmit("Nothing translatable in selection.")
             return
         }
         viewModelScope.launch {
-            var anyFailed = false
+            var lastError: String? = null
             targets.forEach { msg ->
-                val res = repository.translateAndSaveMessage(chatId, msg.id, msg.text, targetLang)
-                if (res.isFailure) anyFailed = true
+                val loadingLabel = if (msg.messageType == "VOICE") {
+                    if (targetLang == "ur") "Transcribing & translating to Urdu…" else "Transcribing & translating to English…"
+                } else {
+                    if (targetLang == "ur") "Translating to Urdu…" else "Translating to English…"
+                }
+                _translatingMessages.value = _translatingMessages.value + (msg.id to loadingLabel)
+                try {
+                    val res = if (msg.messageType == "VOICE" && msg.mediaDocPath.isNotBlank()) {
+                        repository.translateAndSaveVoiceMessage(
+                            context = appContext,
+                            chatId = chatId,
+                            messageId = msg.id,
+                            mediaDocPath = msg.mediaDocPath,
+                            targetLang = targetLang,
+                        )
+                    } else {
+                        repository.translateAndSaveMessage(chatId, msg.id, msg.text, targetLang)
+                    }
+                    if (res.isFailure) {
+                        lastError = res.exceptionOrNull()?.message ?: "Translation failed. Please try again."
+                    }
+                } finally {
+                    _translatingMessages.value = _translatingMessages.value - msg.id
+                }
             }
-            if (anyFailed) {
-                _toastEvents.tryEmit("Translation failed. Check internet connection.")
+            if (lastError != null) {
+                _toastEvents.tryEmit(lastError!!)
             } else {
                 _toastEvents.tryEmit(if (targetLang == "ur") "Translated to Urdu" else "Translated to English")
             }
@@ -1647,10 +1697,75 @@ class NeonChatViewModel(
     }
 
     fun clearChats(chatIds: Collection<String>) {
-        viewModelScope.launch {
-            chatIds.forEach { repository.clearMyMessagesInChat(it) }
-            _toastEvents.tryEmit("Chat cleared")
+        val targetIds = chatIds.filter { it.isNotBlank() }.toSet()
+        if (targetIds.isEmpty()) return
+
+        com.example.data.VoicePlayerHelper.stop()
+
+        // Immediately hide any visible messages in the active room so the UI empties with animation
+        val activeId = _activeChatId.value
+        val activeMessages = if (activeId != null && activeId in targetIds) {
+            (messagesState.value as? UiState.Success)?.data.orEmpty()
+        } else {
+            emptyList()
         }
+        val activeMsgIds = activeMessages.mapNotNull { it.id.takeIf(String::isNotBlank) }
+        if (activeMsgIds.isNotEmpty()) {
+            chatPrefs.hideMessages(activeMsgIds)
+        }
+        val maxVisibleServerMs = activeMessages.mapNotNull { it.createdAt?.toDate()?.time }.maxOrNull() ?: 0L
+        if (maxVisibleServerMs > 0L) {
+            chatPrefs.markChatsCleared(targetIds, cutoffMs = maxVisibleServerMs)
+        } else {
+            chatPrefs.markChatsCleared(targetIds, cutoffMs = 0L)
+        }
+
+        val pendingMediaPaths = targetIds.flatMap { cid ->
+            _pendingMessagesByChat.value[cid].orEmpty().mapNotNull { it.mediaDocPath.takeIf(String::isNotBlank) }
+        }
+        _pendingMessagesByChat.value = _pendingMessagesByChat.value.filterKeys { it !in targetIds }
+        _translatingMessages.value = emptyMap()
+
+        // Update cached/pending chat previews immediately (unread count -> 0)
+        _cachedChats.value = _cachedChats.value.map { chat ->
+            if (chat.id in targetIds) {
+                chat.copy(
+                    lastMessageText = "",
+                    unreadBy = if (chat.unreadBy == currentUserId) "" else chat.unreadBy,
+                    unreadUids = chat.unreadUids - currentUserId,
+                    unreadCount = 0L,
+                )
+            } else chat
+        }
+        _pendingCreatedChats.value = _pendingCreatedChats.value.mapValues { (cid, chat) ->
+            if (cid in targetIds) {
+                chat.copy(
+                    lastMessageText = "",
+                    unreadBy = if (chat.unreadBy == currentUserId) "" else chat.unreadBy,
+                    unreadUids = chat.unreadUids - currentUserId,
+                    unreadCount = 0L,
+                )
+            } else chat
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            pendingMediaPaths.forEach { path ->
+                com.example.data.VoicePlayerHelper.deleteCached(appContext, path)
+            }
+            targetIds.forEach { cid ->
+                MediaCache.evictChatCache(appContext, cid)
+                repository.clearMyMessagesInChat(cid).onSuccess { result ->
+                    if (result.allMessageIds.isNotEmpty()) {
+                        chatPrefs.hideMessages(result.allMessageIds)
+                    }
+                    result.mediaPaths.forEach { path ->
+                        com.example.data.VoicePlayerHelper.deleteCached(appContext, path)
+                        MediaCache.evictDocPath(appContext, path)
+                    }
+                }
+            }
+        }
+        _toastEvents.tryEmit("Chat cleared")
     }
 
     fun deleteChats(chatIds: Collection<String>) {

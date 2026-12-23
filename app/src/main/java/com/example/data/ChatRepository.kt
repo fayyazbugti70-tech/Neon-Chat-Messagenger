@@ -1,5 +1,6 @@
 package com.example.data
 
+import android.content.Context
 import android.net.Uri
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
@@ -29,14 +30,15 @@ import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
 import java.util.Date
 
 private const val SERVER_PROBE_TIMEOUT_MS = 3_500L
 private const val FIRESTORE_OP_TIMEOUT_MS = 8_000L
+
+data class ClearChatResult(
+    val allMessageIds: List<String>,
+    val mediaPaths: List<String>,
+)
 
 class ChatRepository(
     val db: FirebaseFirestore,
@@ -1710,6 +1712,43 @@ class ChatRepository(
         }
     }
 
+    suspend fun hardDeleteMessages(
+        chatId: String,
+        messageIds: List<String>,
+        updateThreadPreview: Boolean = false,
+    ): Result<Unit> {
+        val validIds = messageIds.filter { it.isNotBlank() && !it.startsWith("tmp_") }
+        if (validIds.isEmpty()) return Result.success(Unit)
+        val path = "chats/$chatId/messages/${validIds.first()}"
+        return try {
+            requireUserId()
+            validIds.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { msgId ->
+                    val ref = db.collection("chats").document(chatId).collection("messages").document(msgId)
+                    batch.delete(ref)
+                }
+                batch.commit().await()
+            }
+            if (updateThreadPreview) {
+                runCatching {
+                    db.collection("chats").document(chatId).update(
+                        mapOf(
+                            "lastMessageText" to "",
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    ).await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun editMessage(
         chatId: String,
         messageId: String,
@@ -1806,37 +1845,8 @@ class ChatRepository(
         if (clean.isEmpty()) return Result.failure(IllegalArgumentException("No text available to translate."))
         return try {
             requireUserId()
-            val hasArabicUrdu = clean.any { it in '\u0600'..'\u06FF' }
-            val hasDevanagari = clean.any { it in '\u0900'..'\u097F' }
-            val langPair = when (targetLang) {
-                "ur" -> when {
-                    hasDevanagari -> "hi|ur"
-                    else -> "en|ur"
-                }
-                else -> when {
-                    hasDevanagari -> "hi|en"
-                    else -> "ur|en"
-                }
-            }
-            val translated = withContext(Dispatchers.IO) {
-                val encoded = URLEncoder.encode(clean.take(500), "UTF-8")
-                val url = URL("https://api.mymemory.translated.net/get?q=$encoded&langpair=$langPair")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 6_000
-                    readTimeout = 6_000
-                    requestMethod = "GET"
-                }
-                try {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    val json = JSONObject(body)
-                    val out = json.optJSONObject("responseData")?.optString("translatedText").orEmpty().trim()
-                    out.ifBlank { clean }
-                } finally {
-                    conn.disconnect()
-                }
-            }
-            val prefix = if (targetLang == "ur") "Urdu" else "English"
-            val formatted = "$prefix: $translated".take(1500)
+            val aiResult = GeminiVoiceTranslator.translateText(clean, targetLang)
+            val formatted = aiResult.getOrThrow().take(1500)
             if (messageId.isNotBlank() && !messageId.startsWith("tmp_")) {
                 db.collection("chats").document(chatId).collection("messages").document(messageId)
                     .update("translation", formatted)
@@ -1847,7 +1857,38 @@ class ChatRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, "chats/$chatId/messages/$messageId")
-            Result.failure(IllegalStateException("Translation failed. Check internet connection."))
+            Result.failure(IllegalStateException(e.localizedMessage ?: "Translation failed. Please try again."))
+        }
+    }
+
+    suspend fun translateAndSaveVoiceMessage(
+        context: Context,
+        chatId: String,
+        messageId: String,
+        mediaDocPath: String,
+        targetLang: String,
+    ): Result<String> {
+        if (mediaDocPath.isBlank()) {
+            return Result.failure(IllegalArgumentException("Voice audio unavailable."))
+        }
+        return try {
+            requireUserId()
+            val (audioBytes, mimeType) = VoicePlayerHelper.loadAudioBytes(context, db, mediaDocPath).getOrThrow()
+            val formatted = GeminiVoiceTranslator
+                .transcribeAndTranslateAudio(audioBytes, mimeType, targetLang)
+                .getOrThrow()
+                .take(1500)
+            if (messageId.isNotBlank() && !messageId.startsWith("tmp_")) {
+                db.collection("chats").document(chatId).collection("messages").document(messageId)
+                    .update("translation", formatted)
+                    .await()
+            }
+            Result.success(formatted)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "chats/$chatId/messages/$messageId")
+            Result.failure(IllegalStateException(e.localizedMessage ?: "Voice translation failed. Please try again."))
         }
     }
 
@@ -1868,27 +1909,98 @@ class ChatRepository(
         }
     }
 
-    suspend fun clearMyMessagesInChat(chatId: String): Result<Unit> {
+    suspend fun clearMyMessagesInChat(chatId: String): Result<ClearChatResult> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
+        val isAdminUser = isSoleAdmin(auth.currentUser?.email, auth.currentUser?.isEmailVerified == true)
         return try {
-            val snap = db.collection("chats").document(chatId).collection("messages")
+            val snap = runCatching {
+                withTimeout(FIRESTORE_OP_TIMEOUT_MS) {
+                    db.collection("chats").document(chatId).collection("messages")
+                        .whereArrayContains("participantIds", uid)
+                        .get()
+                        .await()
+                }
+            }.getOrNull() ?: db.collection("chats").document(chatId).collection("messages")
                 .whereArrayContains("participantIds", uid)
-                .get()
+                .get(Source.CACHE)
                 .await()
-            val batch = db.batch()
-            snap.documents.filter { it.getString("senderId") == uid }.take(40).forEach { doc ->
-                batch.update(
-                    doc.reference,
-                    mapOf("deleted" to true, "text" to "", "imageUrl" to "", "mediaDocPath" to "", "messageType" to "TEXT"),
-                )
+
+            val allMessageIds = snap.documents.map { it.id }
+            val mediaPaths = linkedSetOf<String>()
+            val refsToDelete = mutableListOf<com.google.firebase.firestore.DocumentReference>()
+
+            snap.documents.forEach { doc ->
+                val senderId = doc.getString("senderId").orEmpty()
+                val mediaDocPath = doc.getString("mediaDocPath").orEmpty()
+                if (mediaDocPath.isNotBlank()) {
+                    mediaPaths.add(mediaDocPath)
+                }
+                if (senderId == uid || isAdminUser) {
+                    refsToDelete.add(doc.reference)
+                    if (mediaDocPath.startsWith("chats/$chatId/media/")) {
+                        val chunkMatch = Regex("^(.*)${Regex.escape(CHUNKED_MEDIA_MARKER)}(\\d+)$").matchEntire(mediaDocPath)
+                        if (chunkMatch != null) {
+                            val basePath = chunkMatch.groupValues[1]
+                            val count = chunkMatch.groupValues[2].toIntOrNull() ?: 0
+                            for (i in 0 until count) {
+                                refsToDelete.add(db.document("${basePath}_$i"))
+                            }
+                        } else {
+                            refsToDelete.add(db.document(mediaDocPath))
+                        }
+                    }
+                }
             }
-            batch.commit().await()
-            db.collection("chats").document(chatId).update(
-                mapOf("lastMessageText" to "Chat cleared", "updatedAt" to FieldValue.serverTimestamp())
-            ).await()
-            Result.success(Unit)
+
+            refsToDelete.distinctBy { it.path }.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { ref -> batch.delete(ref) }
+                runCatching { batch.commit().await() }
+            }
+
+            // Reset unread indicators for this user so unread badge returns to 0
+            val chatDoc = runCatching { db.collection("chats").document(chatId).get().await() }.getOrNull()
+            if (chatDoc != null && chatDoc.exists()) {
+                val threadType = chatDoc.getString("threadType").orEmpty()
+                val participantIds = (chatDoc.get("participantIds") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+                val isGroup = threadType == "GROUP" || participantIds.size > 2
+                val unreadBy = chatDoc.getString("unreadBy").orEmpty()
+                val unreadUids = (chatDoc.get("unreadUids") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+
+                val unreadUpdates = buildMap<String, Any> {
+                    if (isGroup) {
+                        if (uid in unreadUids) {
+                            put("unreadUids", FieldValue.arrayRemove(uid))
+                        }
+                        if ((unreadUids - uid).isEmpty()) {
+                            put("unreadCount", 0L)
+                        }
+                    } else if (unreadBy == uid || unreadBy.isBlank()) {
+                        put("unreadBy", "")
+                        put("unreadCount", 0L)
+                    }
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+                if (unreadUpdates.size > 1) {
+                    runCatching { db.collection("chats").document(chatId).update(unreadUpdates).await() }
+                }
+
+                // Clear preview text when user is allowed by Firestore rules
+                runCatching {
+                    db.collection("chats").document(chatId).update(
+                        mapOf(
+                            "lastMessageText" to "",
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    ).await()
+                }
+            }
+
+            Result.success(ClearChatResult(allMessageIds = allMessageIds, mediaPaths = mediaPaths.toList()))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, "chats/$chatId")
+            handleFirestoreError(e, OperationType.DELETE, "chats/$chatId/messages")
             Result.failure(e)
         }
     }

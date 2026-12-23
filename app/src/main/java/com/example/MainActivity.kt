@@ -106,6 +106,7 @@ import com.example.data.NeonNotifications
 import com.example.data.NetworkMonitor
 import com.example.data.UiState
 import com.example.data.UserProfileCache
+import com.example.data.configureAppCheck
 import com.example.data.isSoleAdmin
 import com.example.ui.NeonChatViewModel
 import com.example.ui.components.NeonIcons
@@ -156,6 +157,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         window.setBackgroundDrawableResource(R.color.splash_brand_blue)
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),

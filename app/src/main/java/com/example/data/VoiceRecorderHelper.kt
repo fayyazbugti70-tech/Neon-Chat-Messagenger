@@ -103,6 +103,27 @@ object VoicePlayerHelper {
     private var activePlayer: MediaPlayer? = null
     private var activeKey: String? = null
 
+    suspend fun loadAudioBytes(
+        context: Context,
+        db: FirebaseFirestore,
+        mediaDocPath: String,
+    ): Result<Pair<ByteArray, String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(mediaDocPath.isNotBlank()) { "Voice clip unavailable." }
+            val cacheFile = File(context.cacheDir, "vplay_${mediaDocPath.hashCode()}.m4a")
+            if (cacheFile.exists() && cacheFile.length() > 0L) {
+                return@runCatching cacheFile.readBytes() to "audio/mp4"
+            }
+            val snap = db.document(mediaDocPath).get().await()
+            val b64 = snap.getString("base64Data").orEmpty()
+            val mime = snap.getString("mimeType").orEmpty().ifBlank { "audio/mp4" }
+            require(b64.isNotBlank()) { "Voice clip unavailable." }
+            val decoded = Base64.decode(b64, Base64.NO_WRAP)
+            runCatching { cacheFile.writeBytes(decoded) }
+            decoded to mime
+        }
+    }
+
     suspend fun togglePlay(
         context: Context,
         db: FirebaseFirestore,

@@ -224,6 +224,19 @@ class ChatPrefs(context: Context, userId: String) {
         _state.value = load()
     }
 
+    fun markChatsCleared(chatIds: Collection<String>, cutoffMs: Long = System.currentTimeMillis()) {
+        if (chatIds.isEmpty()) return
+        val editor = prefs.edit()
+        chatIds.forEach { chatId ->
+            if (chatId.isNotBlank()) {
+                editor.remove("draft_$chatId")
+                editor.putLong("deleted_cutoff_$chatId", cutoffMs)
+            }
+        }
+        editor.commit()
+        _state.value = load()
+    }
+
     fun restoreDeletedChat(chatId: String) {
         if (chatId.isBlank()) return
         val current = prefs.getStringSet("deleted_chats", emptySet())?.toMutableSet() ?: mutableSetOf()

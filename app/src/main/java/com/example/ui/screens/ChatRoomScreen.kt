@@ -182,6 +182,7 @@ fun ChatRoomScreen(
     val blockedByUids by viewModel.blockedByUids.collectAsStateWithLifecycle()
     val mutualBlockedUids by viewModel.mutualBlockedUids.collectAsStateWithLifecycle()
     val locallyOpenedViewOnceIds by viewModel.locallyOpenedViewOnceIds.collectAsStateWithLifecycle()
+    val translatingMessages by viewModel.translatingMessages.collectAsStateWithLifecycle()
 
     val recorder = remember { VoiceRecorderHelper(context) }
     var isRecording by remember { mutableStateOf(false) }
@@ -405,7 +406,10 @@ fun ChatRoomScreen(
                 val allStarred = nonDeletedServer.isNotEmpty() && nonDeletedServer.all { it.starred }
                 val allPinned = nonDeletedServer.isNotEmpty() && nonDeletedServer.all { it.pinned }
                 val canCopy = selectedMessages.any { !it.deleted && !it.viewOnce && it.text.isNotBlank() }
-                val canTranslate = selectedMessages.any { !it.deleted && !it.viewOnce && it.text.isNotBlank() && it.id.isNotBlank() && !it.id.startsWith("tmp_") }
+                val canTranslate = selectedMessages.any {
+                    !it.deleted && !it.viewOnce && it.id.isNotBlank() && !it.id.startsWith("tmp_") &&
+                        ((it.messageType == "VOICE" && it.mediaDocPath.isNotBlank()) || it.text.isNotBlank())
+                }
 
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -671,7 +675,20 @@ fun ChatRoomScreen(
                                     )
                                 }
                                 DropdownMenuItem(text = { Text("Verify security code") }, onClick = { showOverflowMenu = false; showVerifyCodeDialog = true })
-                                DropdownMenuItem(text = { Text("Clear chat") }, onClick = { showOverflowMenu = false; viewModel.clearChats(listOf(chatId)) })
+                                DropdownMenuItem(
+                                    text = { Text("Clear chat") },
+                                    modifier = Modifier.testTag("chat_room_clear_chat"),
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        selectedMessageKeys = emptySet()
+                                        replyingToMessage = null
+                                        editingMessage = null
+                                        infoMessage = null
+                                        pendingPhotoUri = null
+                                        playingMsgId = null
+                                        viewModel.clearChats(listOf(chatId))
+                                    },
+                                )
                                 if (isGroup && currentChat != null && currentChat.participantIds.size > 1) {
                                     DropdownMenuItem(
                                         text = {
@@ -1265,6 +1282,30 @@ fun ChatRoomScreen(
                                 }
                             }
 
+                            if (messages.isEmpty()) {
+                                item(key = "empty_messages_state") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 48.dp)
+                                            .testTag("chat_empty_messages"),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                        ) {
+                                            Text(
+                                                text = "No messages",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             itemsIndexed(messages, key = { _, msg -> messageSelectionKey(msg) }) { index, msg ->
                                 val msgDate = msg.createdAt?.toDate() ?: Date(msg.localOrderMs.takeIf { it > 0L } ?: System.currentTimeMillis())
                                 val prevDate = messages.getOrNull(index - 1)?.let { it.createdAt?.toDate() ?: Date(it.localOrderMs.takeIf { m -> m > 0L } ?: System.currentTimeMillis()) }
@@ -1325,6 +1366,7 @@ fun ChatRoomScreen(
                                         isSelected = isSelected,
                                         isViewOnceOpened = isViewOnceOpened,
                                         isPlayingVoice = playingMsgId == msg.id,
+                                        translatingStatus = translatingMessages[msg.id],
                                         onTogglePlayVoice = {
                                             if (inSelectionMode) {
                                                 toggleSelect()
@@ -2011,6 +2053,7 @@ private fun ChatRoomBubble(
     isSelected: Boolean,
     isViewOnceOpened: Boolean,
     isPlayingVoice: Boolean,
+    translatingStatus: String? = null,
     onTogglePlayVoice: () -> Unit,
     onOpenViewOnce: () -> Unit,
     onTranslateInline: (String) -> Unit,
@@ -2209,7 +2252,8 @@ private fun ChatRoomBubble(
                             }
                         }
 
-                        if (message.translation.isNotBlank()) {
+                        val translationDisplay = translatingStatus?.takeIf { it.isNotBlank() } ?: message.translation
+                        if (translationDisplay.isNotBlank()) {
                             Spacer(Modifier.height(5.dp))
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
@@ -2219,16 +2263,24 @@ private fun ChatRoomBubble(
                                 Row(
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Icon(
-                                        Icons.Filled.Translate,
-                                        contentDescription = "Translation",
-                                        tint = if (isDark) Color(0xFFFDE047) else Color(0xFF0369A1),
-                                        modifier = Modifier.size(13.dp),
-                                    )
+                                    if (!translatingStatus.isNullOrBlank()) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 1.6.dp,
+                                            color = if (isDark) Color(0xFFFDE047) else Color(0xFF0369A1),
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                    } else {
+                                        Icon(
+                                            Icons.Filled.Translate,
+                                            contentDescription = "Translation",
+                                            tint = if (isDark) Color(0xFFFDE047) else Color(0xFF0369A1),
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    }
                                     Text(
-                                        text = message.translation,
+                                        text = translationDisplay,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = if (isDark) Color(0xFFFDE047) else Color(0xFF0F172A),
                                     )
