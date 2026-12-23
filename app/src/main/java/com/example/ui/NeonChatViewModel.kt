@@ -265,9 +265,27 @@ class NeonChatViewModel(
 
     private val _cachedChats = MutableStateFlow<List<ChatThread>>(emptyList())
 
+    private fun sanitizeRestoredThread(thread: ChatThread, cutoffMs: Long): ChatThread {
+        if (cutoffMs <= 0L) return thread
+        val activityMs = (thread.lastMessageAt ?: thread.updatedAt ?: thread.createdAt)?.toDate()?.time ?: 0L
+        return if (activityMs <= cutoffMs) {
+            thread.copy(
+                lastMessageText = "",
+                lastMessageSenderId = "",
+                lastMessageStatus = "",
+                unreadBy = "",
+                unreadCount = 0L,
+            )
+        } else {
+            thread
+        }
+    }
+
     private val serverChatsFlow: StateFlow<UiState<List<ChatThread>>> = repository.observeChats(currentUserId)
-        .map<List<ChatThread>, UiState<List<ChatThread>>> { threads ->
+        .map<List<ChatThread>, UiState<List<ChatThread>>> { rawThreads ->
             _lastSyncMs.value = System.currentTimeMillis()
+            val deletedIds = chatPrefsState.value.deletedChatIds
+            val threads = rawThreads.filterNot { it.id in deletedIds }
             _cachedChats.value = threads
             val blockedByNow = blockedByMap.value
             val iBlockedNow = iBlockedUids.value
@@ -310,15 +328,16 @@ class NeonChatViewModel(
             // Prune pending-created chats once confirmed in Firestore snapshot
             val serverIds = lastKnownChatIds
             val pendingMap = _pendingCreatedChats.value
-            if (pendingMap.keys.any { it in serverIds }) {
-                _pendingCreatedChats.value = pendingMap.filterKeys { it !in serverIds }
+            if (pendingMap.keys.any { it in serverIds || it in deletedIds }) {
+                _pendingCreatedChats.value = pendingMap.filterKeys { it !in serverIds && it !in deletedIds }
             }
             UiState.Success(threads)
         }
         .catch { err ->
             val realErr = unwrapOrRethrow(err)
-            val fallback = _cachedChats.value
-            if (fallback.isNotEmpty() || _pendingCreatedChats.value.isNotEmpty()) {
+            val deletedIds = chatPrefsState.value.deletedChatIds
+            val fallback = _cachedChats.value.filterNot { it.id in deletedIds }
+            if (fallback.isNotEmpty() || _pendingCreatedChats.value.keys.any { it !in deletedIds }) {
                 emit(UiState.Success(fallback))
             } else {
                 emit(UiState.Error(extractFirestoreMessage(realErr, "Failed to load chats")))
@@ -330,26 +349,40 @@ class NeonChatViewModel(
         serverChatsFlow,
         _pendingCreatedChats,
         _cachedChats,
-    ) { serverState, pendingChats, cachedChats ->
+        chatPrefsState,
+    ) { serverState, pendingChats, cachedChats, prefs ->
+        val deletedIds = prefs.deletedChatIds
+        val cutoffs = prefs.deletedChatCutoffsMs
         when (serverState) {
             is UiState.Success -> {
-                val existingIds = serverState.data.map { it.id }.toSet()
-                val extra = pendingChats.values.filter { it.id !in existingIds }
-                if (extra.isEmpty()) serverState
+                val filteredServer = serverState.data
+                    .filterNot { it.id in deletedIds }
+                    .map { sanitizeRestoredThread(it, cutoffs[it.id] ?: 0L) }
+                val existingIds = filteredServer.map { it.id }.toSet()
+                val extra = pendingChats.values
+                    .filter { it.id !in deletedIds && it.id !in existingIds }
+                    .map { sanitizeRestoredThread(it, cutoffs[it.id] ?: 0L) }
+                if (extra.isEmpty()) UiState.Success(filteredServer)
                 else {
-                    val merged = (extra + serverState.data).sortedByDescending {
+                    val merged = (extra + filteredServer).sortedByDescending {
                         it.lastMessageAt ?: it.updatedAt ?: it.createdAt ?: com.google.firebase.Timestamp(0, 0)
                     }
                     UiState.Success(merged)
                 }
             }
             is UiState.Loading -> {
-                val seed = (pendingChats.values + cachedChats).distinctBy { it.id }
+                val seed = (pendingChats.values + cachedChats)
+                    .filterNot { it.id in deletedIds }
+                    .distinctBy { it.id }
+                    .map { sanitizeRestoredThread(it, cutoffs[it.id] ?: 0L) }
                 if (seed.isNotEmpty()) UiState.Success(seed)
                 else serverState
             }
             is UiState.Error -> {
-                val seed = (pendingChats.values + cachedChats).distinctBy { it.id }
+                val seed = (pendingChats.values + cachedChats)
+                    .filterNot { it.id in deletedIds }
+                    .distinctBy { it.id }
+                    .map { sanitizeRestoredThread(it, cutoffs[it.id] ?: 0L) }
                 if (seed.isNotEmpty()) {
                     UiState.Success(
                         seed.sortedByDescending {
@@ -550,16 +583,26 @@ class NeonChatViewModel(
         serverMessagesFlow,
         _pendingMessagesByChat,
         blockedByMap,
-    ) { chatId, serverState, pendingMap, currentBlockedByMap ->
+        chatPrefsState,
+    ) { chatId, serverState, pendingMap, currentBlockedByMap, prefs ->
         if (chatId.isNullOrBlank()) return@combine UiState.Success(emptyList())
         val partnerUid = resolvePartnerUidForChat(chatId)
         if (isUserBlockedBy(currentUserId, partnerUid, currentBlockedByMap)) {
             return@combine UiState.Success(emptyList())
         }
+        val cutoffMs = prefs.deletedChatCutoffsMs[chatId] ?: 0L
         when (serverState) {
             is UiState.Success -> {
+                val visibleServer = if (cutoffMs > 0L) {
+                    serverState.data.filter { msg ->
+                        val createdMs = msg.createdAt?.toDate()?.time
+                        createdMs == null || createdMs > cutoffMs
+                    }
+                } else {
+                    serverState.data
+                }
                 val pending = pendingMap[chatId].orEmpty()
-                val merged = mergeMessagesWithDedup(serverState.data, pending)
+                val merged = mergeMessagesWithDedup(visibleServer, pending)
                 // Clean up pending items that arrived from server
                 val serverIds = serverState.data.map { it.clientTempId }.toSet()
                 if (pending.any { it.clientTempId in serverIds }) {
@@ -814,7 +857,12 @@ class NeonChatViewModel(
             profileCache.ensureListening(partnerUid)
             repository.getOrCreateChat(partnerUid)
                 .onSuccess { thread ->
-                    _pendingCreatedChats.value = _pendingCreatedChats.value + (thread.id to thread)
+                    chatPrefs.restoreDeletedChat(thread.id)
+                    val cleanThread = sanitizeRestoredThread(
+                        thread,
+                        chatPrefsState.value.deletedChatCutoffsMs[thread.id] ?: 0L,
+                    )
+                    _pendingCreatedChats.value = _pendingCreatedChats.value + (thread.id to cleanThread)
                     _activeChatId.value = thread.id
                     launch { profileCache.refreshUser(partnerUid) }
                     onOpen(thread.id)
@@ -871,7 +919,12 @@ class NeonChatViewModel(
                                 profileCache.ensureListening(partnerUid)
                                 repository.getOrCreateChat(partnerUid)
                                     .onSuccess { thread ->
-                                        _pendingCreatedChats.value = _pendingCreatedChats.value + (thread.id to thread)
+                                        chatPrefs.restoreDeletedChat(thread.id)
+                                        val cleanThread = sanitizeRestoredThread(
+                                            thread,
+                                            chatPrefsState.value.deletedChatCutoffsMs[thread.id] ?: 0L,
+                                        )
+                                        _pendingCreatedChats.value = _pendingCreatedChats.value + (thread.id to cleanThread)
                                         _activeChatId.value = thread.id
                                         launch { profileCache.refreshUser(partnerUid) }
                                         onResult(false, "Account verified — chat added!")
@@ -1317,6 +1370,41 @@ class NeonChatViewModel(
         }
     }
 
+    fun deleteChats(chatIds: Collection<String>) {
+        val targetIds = chatIds.filter { it.isNotBlank() }.toSet()
+        if (targetIds.isEmpty()) return
+        val nowMs = System.currentTimeMillis()
+
+        com.example.data.VoicePlayerHelper.stop()
+        chatPrefs.markChatsDeleted(targetIds, cutoffMs = nowMs)
+        repository.evictCachedChats(currentUserId, targetIds)
+        _pendingCreatedChats.value = _pendingCreatedChats.value.filterKeys { it !in targetIds }
+        _cachedChats.value = _cachedChats.value.filterNot { it.id in targetIds }
+        val pendingVoicePaths = targetIds.flatMap { cid ->
+            _pendingMessagesByChat.value[cid].orEmpty().mapNotNull { it.mediaDocPath.takeIf { p -> p.isNotBlank() } }
+        }
+        _pendingMessagesByChat.value = _pendingMessagesByChat.value.filterKeys { it !in targetIds }
+        if (_activeChatId.value in targetIds) {
+            _activeChatId.value = null
+        }
+        deliveredAckKeys.removeAll { key -> targetIds.any { cid -> key.startsWith("$cid:") } }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            pendingVoicePaths.forEach { path ->
+                com.example.data.VoicePlayerHelper.deleteCached(appContext, path)
+            }
+            targetIds.forEach { chatId ->
+                MediaCache.evictChatCache(appContext, chatId)
+                val remoteMediaPaths = repository.deleteChatMessagesAndMedia(chatId)
+                remoteMediaPaths.forEach { path ->
+                    com.example.data.VoicePlayerHelper.deleteCached(appContext, path)
+                    MediaCache.evictDocPath(appContext, path)
+                }
+            }
+        }
+        _toastEvents.tryEmit(if (targetIds.size == 1) "Chat deleted" else "Chats deleted")
+    }
+
     fun saveProfile(
         displayName: String,
         rawUsername: String,
@@ -1425,6 +1513,7 @@ class NeonChatViewModel(
         rotationDeg: Int = 0,
         cropContain: Boolean = true,
         audience: String = "CONTACTS",
+        editedBitmap: android.graphics.Bitmap? = null,
         onError: (String) -> Unit = {},
         onDone: () -> Unit = {},
     ) {
@@ -1436,7 +1525,11 @@ class NeonChatViewModel(
         }
         viewModelScope.launch {
             _uploadProgress.value = "Compressing story photo…"
-            val comp = ImageCompressor.compressUri(appContext, uri, MAX_DIM_STORY)
+            val comp = if (editedBitmap != null) {
+                ImageCompressor.compressBitmap(editedBitmap, MAX_DIM_STORY)
+            } else {
+                ImageCompressor.compressUri(appContext, uri, MAX_DIM_STORY)
+            }
             if (comp.isFailure) {
                 val msg = comp.exceptionOrNull()?.message ?: "Photo compression failed."
                 _uploadProgress.value = null
@@ -1445,11 +1538,12 @@ class NeonChatViewModel(
                 return@launch
             }
             val compressed = comp.getOrThrow()
+            val finalRotation = if (editedBitmap != null) 0 else rotationDeg
             _uploadProgress.value = "Uploading story…"
             val res = repository.postImageStory(
                 caption = caption,
                 compressedImage = compressed,
-                rotationDeg = rotationDeg,
+                rotationDeg = finalRotation,
                 cropContain = cropContain,
                 audience = audience,
                 onMediaPathReady = { mediaDocPath ->

@@ -54,6 +54,29 @@ object MediaCache {
         }
     }
 
+    @Synchronized
+    fun evictChatCache(context: Context, chatId: String) {
+        if (chatId.isBlank()) return
+        val pathPrefix = "chats/$chatId/"
+        val matchingPaths = latestKeyByPath.keys.filter { it.startsWith(pathPrefix) }.toList()
+        matchingPaths.forEach { docPath ->
+            latestKeyByPath.remove(docPath)?.let { oldKey ->
+                memoryCache.remove(oldKey)
+                runCatching { diskFile(context, oldKey).delete() }
+                runCatching { videoDiskFile(context, oldKey).delete() }
+            }
+        }
+        val safePrefix = "chats_${chatId}_"
+        val dir = File(context.cacheDir, "neon_media")
+        if (dir.exists() && dir.isDirectory) {
+            dir.listFiles()?.forEach { file ->
+                if (file.name.startsWith(safePrefix)) {
+                    runCatching { file.delete() }
+                }
+            }
+        }
+    }
+
     suspend fun loadMediaBlob(
         context: Context,
         db: FirebaseFirestore,

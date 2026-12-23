@@ -16,6 +16,8 @@ data class ChatPrefsSnapshot(
     val blockedUserIds: Set<String> = emptySet(),
     val hiddenStoryAuthorIds: Set<String> = emptySet(),
     val hiddenMessageIds: Set<String> = emptySet(),
+    val deletedChatIds: Set<String> = emptySet(),
+    val deletedChatCutoffsMs: Map<String, Long> = emptyMap(),
     val drafts: Map<String, String> = emptyMap(),
     val hasCompletedProfile: Boolean = false,
     val cachedProfile: UserProfile? = null,
@@ -34,9 +36,12 @@ class ChatPrefs(context: Context, userId: String) {
 
     private fun load(): ChatPrefsSnapshot {
         val draftMap = mutableMapOf<String, String>()
+        val deletedCutoffs = mutableMapOf<String, Long>()
         prefs.all.forEach { (k, v) ->
             if (k.startsWith("draft_") && v is String && v.isNotBlank()) {
                 draftMap[k.removePrefix("draft_")] = v
+            } else if (k.startsWith("deleted_cutoff_") && v is Long && v > 0L) {
+                deletedCutoffs[k.removePrefix("deleted_cutoff_")] = v
             }
         }
         val cachedProf = prefs.getString("cached_profile_json", null)?.let(::decodeProfileJson)
@@ -56,6 +61,8 @@ class ChatPrefs(context: Context, userId: String) {
             blockedUserIds = prefs.getStringSet("blocked", emptySet())?.toSet().orEmpty(),
             hiddenStoryAuthorIds = prefs.getStringSet("hidden_story_authors", emptySet())?.toSet().orEmpty(),
             hiddenMessageIds = prefs.getStringSet("hidden_msgs", emptySet())?.toSet().orEmpty(),
+            deletedChatIds = prefs.getStringSet("deleted_chats", emptySet())?.toSet().orEmpty(),
+            deletedChatCutoffsMs = deletedCutoffs,
             drafts = draftMap,
             hasCompletedProfile = completed,
             cachedProfile = cachedProf,
@@ -194,5 +201,35 @@ class ChatPrefs(context: Context, userId: String) {
         if (clean.isEmpty()) editor.remove("draft_$chatId") else editor.putString("draft_$chatId", clean.take(200))
         editor.apply()
         _state.value = load()
+    }
+
+    fun markChatsDeleted(chatIds: Collection<String>, cutoffMs: Long = System.currentTimeMillis()) {
+        if (chatIds.isEmpty()) return
+        val targetSet = chatIds.toSet()
+        val editor = prefs.edit()
+        val nextDeleted = (prefs.getStringSet("deleted_chats", emptySet())?.toMutableSet() ?: mutableSetOf())
+        nextDeleted.addAll(targetSet)
+        editor.putStringSet("deleted_chats", nextDeleted)
+        listOf("pinned", "muted", "locked", "favs", "in_list").forEach { key ->
+            val updated = (prefs.getStringSet(key, emptySet())?.toMutableSet() ?: mutableSetOf())
+            if (updated.removeAll(targetSet)) {
+                editor.putStringSet(key, updated)
+            }
+        }
+        targetSet.forEach { chatId ->
+            editor.remove("draft_$chatId")
+            editor.putLong("deleted_cutoff_$chatId", cutoffMs)
+        }
+        editor.commit()
+        _state.value = load()
+    }
+
+    fun restoreDeletedChat(chatId: String) {
+        if (chatId.isBlank()) return
+        val current = prefs.getStringSet("deleted_chats", emptySet())?.toMutableSet() ?: mutableSetOf()
+        if (current.remove(chatId)) {
+            prefs.edit().putStringSet("deleted_chats", current).commit()
+            _state.value = load()
+        }
     }
 }

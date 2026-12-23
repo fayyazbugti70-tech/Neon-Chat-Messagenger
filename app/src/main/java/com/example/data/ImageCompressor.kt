@@ -127,6 +127,99 @@ object ImageCompressor {
         }
     }
 
+    suspend fun decodeUriBitmap(
+        context: Context,
+        uri: Uri,
+        maxDimension: Int,
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val rawBytes = readUriBytesSafely(context, uri)
+        var decodedViaImageDecoder = false
+        val decoded = if (rawBytes != null && rawBytes.isNotEmpty()) {
+            decodeBitmapFromBytes(rawBytes, maxDimension)
+        } else {
+            null
+        } ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            decodedViaImageDecoder = true
+            decodeWithImageDecoder(context, uri, maxDimension)
+        } else {
+            null
+        } ?: return@withContext null
+
+        var bitmap: Bitmap = decoded
+        if (!decodedViaImageDecoder && rawBytes != null && rawBytes.isNotEmpty()) {
+            val orientation = readExifOrientation(rawBytes)
+            bitmap = applyExifRotation(bitmap, orientation)
+        }
+        val (scaledW, scaledH) = computeScaledDimensions(bitmap.width, bitmap.height, maxDimension)
+        if (scaledW != bitmap.width || scaledH != bitmap.height) {
+            val scaled = Bitmap.createScaledBitmap(bitmap, scaledW, scaledH, true)
+            if (scaled !== bitmap) bitmap.recycle()
+            bitmap = scaled
+        }
+        bitmap
+    }
+
+    suspend fun compressBitmap(
+        source: Bitmap,
+        maxDimension: Int = MAX_DIM_STORY,
+        maxRawBytes: Int = MAX_MEDIA_RAW_BYTES,
+    ): Result<CompressedImageResult> = withContext(Dispatchers.IO) {
+        try {
+            var bitmap = source
+            val (scaledW, scaledH) = computeScaledDimensions(bitmap.width, bitmap.height, maxDimension)
+            if (scaledW != bitmap.width || scaledH != bitmap.height) {
+                bitmap = Bitmap.createScaledBitmap(bitmap, scaledW, scaledH, true)
+            }
+            val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Bitmap.CompressFormat.WEBP_LOSSY
+            } else {
+                @Suppress("DEPRECATION")
+                Bitmap.CompressFormat.WEBP
+            }
+            val mimeType = "image/webp"
+
+            var outputBytes = compressWithinBudget(bitmap, format, maxRawBytes)
+            var currentDim = maxOf(bitmap.width, bitmap.height)
+            while (outputBytes.size > maxRawBytes && currentDim > 180) {
+                currentDim = (currentDim * 0.78f).toInt().coerceAtLeast(180)
+                val (nw, nh) = computeScaledDimensions(bitmap.width, bitmap.height, currentDim)
+                val resized = Bitmap.createScaledBitmap(bitmap, nw, nh, true)
+                if (resized !== source && resized !== bitmap) bitmap.recycle()
+                bitmap = resized
+                outputBytes = compressWithinBudget(bitmap, format, maxRawBytes)
+            }
+            val finalW = bitmap.width
+            val finalH = bitmap.height
+            if (bitmap !== source) bitmap.recycle()
+            runCatching { source.recycle() }
+
+            if (outputBytes.size > maxRawBytes) {
+                return@withContext Result.failure(
+                    IllegalStateException("Image is too complex to compress under ${maxRawBytes / 1024} KB.")
+                )
+            }
+            val base64 = Base64.encodeToString(outputBytes, Base64.NO_WRAP)
+            if (base64.length > MAX_MEDIA_BASE64_LEN) {
+                return@withContext Result.failure(
+                    IllegalStateException("Encoded image exceeds Firestore safe size limit.")
+                )
+            }
+            Result.success(
+                CompressedImageResult(
+                    bytes = outputBytes,
+                    base64 = base64,
+                    mimeType = mimeType,
+                    width = finalW,
+                    height = finalH,
+                )
+            )
+        } catch (e: OutOfMemoryError) {
+            Result.failure(IllegalStateException("Image is too large for device memory.", e))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     private fun readUriBytesSafely(context: Context, uri: Uri): ByteArray? {
         val resolver = context.contentResolver
         val fromStream = runCatching {

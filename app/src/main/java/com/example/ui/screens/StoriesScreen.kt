@@ -852,19 +852,20 @@ fun StoriesScreen(
         )
     }
 
-    // Fullscreen Dark Story Editor matching Screenshot 1 (Uncropped Fit/Crop + Rotate + Caption + Send)
+    // Fullscreen Dark Story Editor (two layouts: Photo vs Video)
     pickedStoryUri?.let { uri ->
         StoryEditorDialog(
             mediaUri = uri,
             isVideo = pickedIsVideo,
             isUploading = uploadProgress != null,
             uploadLabel = uploadProgress,
+            mentionCandidates = liveProfiles.values.filter { it.uid != viewModel.currentUserId },
             onDismiss = {
                 pickedStoryUri = null
                 pickedIsVideo = false
             },
             onPickAnother = { launchMediaPicker() },
-            onPublish = { caption, rotationDeg, cropContain, audience, onError ->
+            onPublish = { caption, rotationDeg, cropContain, audience, editedBitmap, onError ->
                 if (pickedIsVideo) {
                     viewModel.postVideoStory(
                         uri = uri,
@@ -885,6 +886,7 @@ fun StoriesScreen(
                         rotationDeg = rotationDeg,
                         cropContain = cropContain,
                         audience = audience,
+                        editedBitmap = editedBitmap,
                         onError = onError,
                         onDone = {
                             pickedStoryUri = null

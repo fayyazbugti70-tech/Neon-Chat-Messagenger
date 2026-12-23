@@ -329,7 +329,10 @@ fun ChatsScreen(
                         IconButton(onClick = { viewModel.chatPrefs.togglePinned(selectedChatIds); selectedChatIds = emptySet() }) {
                             Icon(Icons.Filled.PushPin, contentDescription = "Pin or unpin", tint = Color.White)
                         }
-                        IconButton(onClick = { viewModel.clearChats(selectedChatIds); selectedChatIds = emptySet() }) {
+                        IconButton(
+                            onClick = { viewModel.deleteChats(selectedChatIds); selectedChatIds = emptySet() },
+                            modifier = Modifier.testTag("selection_delete_button"),
+                        ) {
                             Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete chat", tint = Color.White)
                         }
                         IconButton(onClick = { viewModel.chatPrefs.toggleMuted(selectedChatIds); selectedChatIds = emptySet() }) {
@@ -438,6 +441,21 @@ fun ChatsScreen(
                                     onClick = {
                                         showSelectionPopup = false
                                         viewModel.clearChats(selectedChatIds)
+                                        selectedChatIds = emptySet()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Delete",
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    },
+                                    colors = dangerColors,
+                                    modifier = Modifier.testTag("chats_selection_delete_item"),
+                                    onClick = {
+                                        showSelectionPopup = false
+                                        viewModel.deleteChats(selectedChatIds)
                                         selectedChatIds = emptySet()
                                     },
                                 )

@@ -212,12 +212,10 @@ fun SignInScreen(
                             .background(Color.White),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = "G",
-                            color = GoogleBadgeRed,
-                            fontFamily = PlusJakartaSans,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 17.sp,
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_google_logo),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))

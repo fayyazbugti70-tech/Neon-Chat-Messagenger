@@ -572,6 +572,12 @@ class ChatRepository(
     // --- Chats & Messages ---
     private val lastGoodChatsByUid = mutableMapOf<String, List<ChatThread>>()
 
+    fun evictCachedChats(uid: String, chatIds: Collection<String>) {
+        if (uid.isBlank() || chatIds.isEmpty()) return
+        val removeSet = chatIds.toSet()
+        lastGoodChatsByUid[uid] = lastGoodChatsByUid[uid].orEmpty().filterNot { it.id in removeSet }
+    }
+
     private fun parseChatThreadsSafely(snap: com.google.firebase.firestore.QuerySnapshot): List<ChatThread> {
         return snap.documents.mapNotNull { doc ->
             runCatching {
@@ -1583,6 +1589,62 @@ class ChatRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, "chats/$chatId")
             Result.failure(e)
+        }
+    }
+
+    suspend fun deleteChatMessagesAndMedia(chatId: String): List<String> {
+        val uid = auth.currentUser?.uid ?: return emptyList()
+        val mediaPaths = linkedSetOf<String>()
+        val isAdminUser = isSoleAdmin(auth.currentUser?.email, auth.currentUser?.isEmailVerified == true)
+        return try {
+            val snap = runCatching {
+                withTimeout(FIRESTORE_OP_TIMEOUT_MS) {
+                    db.collection("chats").document(chatId).collection("messages")
+                        .whereArrayContains("participantIds", uid)
+                        .get()
+                        .await()
+                }
+            }.getOrNull() ?: runCatching {
+                db.collection("chats").document(chatId).collection("messages")
+                    .whereArrayContains("participantIds", uid)
+                    .get(Source.CACHE)
+                    .await()
+            }.getOrNull() ?: return emptyList()
+
+            val refsToDelete = mutableListOf<com.google.firebase.firestore.DocumentReference>()
+            snap.documents.forEach { doc ->
+                val senderId = doc.getString("senderId").orEmpty()
+                val mediaDocPath = doc.getString("mediaDocPath").orEmpty()
+                if (mediaDocPath.isNotBlank()) {
+                    mediaPaths.add(mediaDocPath)
+                }
+                if (senderId == uid || isAdminUser) {
+                    refsToDelete.add(doc.reference)
+                    if (mediaDocPath.startsWith("chats/$chatId/media/")) {
+                        val chunkMatch = Regex("^(.*)${Regex.escape(CHUNKED_MEDIA_MARKER)}(\\d+)$").matchEntire(mediaDocPath)
+                        if (chunkMatch != null) {
+                            val basePath = chunkMatch.groupValues[1]
+                            val count = chunkMatch.groupValues[2].toIntOrNull() ?: 0
+                            for (i in 0 until count) {
+                                refsToDelete.add(db.document("${basePath}_$i"))
+                            }
+                        } else {
+                            refsToDelete.add(db.document(mediaDocPath))
+                        }
+                    }
+                }
+            }
+            refsToDelete.distinctBy { it.path }.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { ref -> batch.delete(ref) }
+                runCatching { batch.commit().await() }
+            }
+            mediaPaths.toList()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "chats/$chatId/messages")
+            mediaPaths.toList()
         }
     }
 
