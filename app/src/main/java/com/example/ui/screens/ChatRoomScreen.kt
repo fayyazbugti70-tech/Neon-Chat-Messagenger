@@ -1224,6 +1224,15 @@ fun ChatRoomScreen(
                                         onOpenViewOnce = {
                                             if (inSelectionMode) {
                                                 toggleSelect()
+                                            } else if (isMine && resolveViewOnceType(msg) == "VOICE" && !msg.deleted) {
+                                                // Sender can replay 1-Seen voice unlimited times; never mark as opened
+                                                if (msg.mediaDocPath.isNotBlank()) {
+                                                    scope.launch {
+                                                        VoicePlayerHelper.togglePlay(context, viewModel.repository.db, msg.mediaDocPath) {
+                                                            playingMsgId = null
+                                                        }.onSuccess { playing -> playingMsgId = if (playing) msg.id else null }
+                                                    }
+                                                }
                                             } else if (!isMine && !isViewOnceOpened && !msg.deleted) {
                                                 VoicePlayerHelper.stop()
                                                 playingMsgId = null
@@ -1587,6 +1596,8 @@ private fun ViewOnceViewerModal(
         if (modalType == "VOICE" && message.mediaDocPath.isNotBlank()) {
             VoicePlayerHelper.togglePlay(context, db, message.mediaDocPath) {
                 isPlayingVoice = false
+                // Auto-mark as Opened as soon as receiver's first playback finishes
+                onCloseAndLock()
             }.onSuccess { playing ->
                 isPlayingVoice = playing
             }.onFailure { err ->
@@ -1669,6 +1680,7 @@ private fun ViewOnceViewerModal(
                                                 scope.launch {
                                                     VoicePlayerHelper.togglePlay(context, db, message.mediaDocPath) {
                                                         isPlayingVoice = false
+                                                        onCloseAndLock()
                                                     }.onSuccess { playing -> isPlayingVoice = playing }
                                                         .onFailure { err -> voiceError = err.message }
                                                 }
@@ -1793,8 +1805,7 @@ private fun ChatRoomBubble(
         val d = message.createdAt?.toDate() ?: Date(message.localOrderMs.takeIf { it > 0L } ?: System.currentTimeMillis())
         SimpleDateFormat("h:mm a", Locale.getDefault()).format(d).lowercase(Locale.getDefault())
     }
-    val isPlainVoice = !message.deleted && !message.viewOnce && message.messageType == "VOICE" &&
-        message.text.isBlank() && message.translation.isBlank() && message.replyToText.isBlank()
+    val isCompactVoice = !message.deleted && !message.viewOnce && message.messageType == "VOICE"
     val effectiveStatus = if (message.status == "read" && !receiptsActive) "delivered" else message.status
     val bubbleShape = RoundedCornerShape(
         topStart = 16.dp,
@@ -1817,14 +1828,14 @@ private fun ChatRoomBubble(
             border = if (isSelected) BorderStroke(1.5.dp, WhatsAppGreen.copy(alpha = 0.65f)) else null,
             shadowElevation = if (isMine) 0.5.dp else 1.5.dp,
             modifier = Modifier
-                .widthIn(min = if (isPlainVoice) 268.dp else 0.dp, max = if (message.messageType == "VOICE" && !message.viewOnce) 330.dp else 290.dp)
+                .widthIn(min = if (isCompactVoice) 230.dp else 0.dp, max = if (isCompactVoice) 296.dp else 290.dp)
                 .clip(bubbleShape)
                 .combinedClickable(onClick = onTap, onLongClick = onLongClick),
         ) {
             Column(
                 modifier = Modifier.padding(
-                    horizontal = if (isPlainVoice) 12.dp else 11.dp,
-                    vertical = if (isPlainVoice) 8.dp else 7.dp,
+                    horizontal = if (isCompactVoice) 10.dp else 11.dp,
+                    vertical = if (isCompactVoice) 5.dp else 7.dp,
                 ),
             ) {
                 if (message.deleted) {
@@ -1886,6 +1897,7 @@ private fun ChatRoomBubble(
                             durationSec = message.audioDurationSec.toInt(),
                             isMine = isMine,
                             isOpened = isViewOnceOpened,
+                            isPlaying = isPlayingVoice,
                             onOpen = onOpenViewOnce,
                         )
                     } else {
@@ -1902,82 +1914,41 @@ private fun ChatRoomBubble(
                                 isDark = isDark,
                                 viewOnce = false,
                                 timeLabel = timeStr,
-                                metaStatusContent = if (isPlainVoice) {
-                                    {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                        ) {
-                                            if (message.pinned) {
-                                                Icon(Icons.Filled.PushPin, contentDescription = "Pinned", tint = Color(0xFF6B7280), modifier = Modifier.size(11.dp))
+                                metaStatusContent = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        if (message.pinned) {
+                                            Icon(Icons.Filled.PushPin, contentDescription = "Pinned", tint = Color(0xFF6B7280), modifier = Modifier.size(10.dp))
+                                        }
+                                        if (message.starred) {
+                                            Icon(Icons.Filled.Star, contentDescription = "Starred", tint = Color(0xFFF59E0B), modifier = Modifier.size(10.dp))
+                                        }
+                                        Text(
+                                            text = when (effectiveStatus) {
+                                                "failed" -> "Tap to retry"
+                                                "sending" -> if (isOffline) "Waiting…" else "Sending…"
+                                                else -> timeStr
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            color = if (effectiveStatus == "failed") DangerRed else if (isDark) Color(0xFF94A3B8) else Color(0xFF6B7280),
+                                            maxLines = 1,
+                                        )
+                                        if (isMine) {
+                                            val (icon, tint, statusDesc) = when (effectiveStatus) {
+                                                "sending" -> Triple(Icons.Filled.Schedule, Color(0xFF6B7280), "Sending")
+                                                "failed" -> Triple(Icons.Filled.ErrorOutline, DangerRed, "Failed")
+                                                "read" -> Triple(Icons.Filled.DoneAll, SkyBlue, "Read")
+                                                "delivered" -> Triple(Icons.Filled.DoneAll, Color(0xFF6B7280), "Delivered")
+                                                else -> Triple(Icons.Filled.Check, Color(0xFF6B7280), "Sent")
                                             }
-                                            if (message.starred) {
-                                                Icon(Icons.Filled.Star, contentDescription = "Starred", tint = Color(0xFFF59E0B), modifier = Modifier.size(11.dp))
-                                            }
-                                            Text(
-                                                text = when (effectiveStatus) {
-                                                    "failed" -> "Tap to retry"
-                                                    "sending" -> if (isOffline) "Waiting…" else "Sending…"
-                                                    else -> timeStr
-                                                },
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                                color = if (effectiveStatus == "failed") DangerRed else if (isDark) Color(0xFF94A3B8) else Color(0xFF6B7280),
-                                                maxLines = 1,
-                                            )
-                                            if (isMine) {
-                                                val (icon, tint, statusDesc) = when (effectiveStatus) {
-                                                    "sending" -> Triple(Icons.Filled.Schedule, Color(0xFF6B7280), "Sending")
-                                                    "failed" -> Triple(Icons.Filled.ErrorOutline, DangerRed, "Failed")
-                                                    "read" -> Triple(Icons.Filled.DoneAll, SkyBlue, "Read")
-                                                    "delivered" -> Triple(Icons.Filled.DoneAll, Color(0xFF6B7280), "Delivered")
-                                                    else -> Triple(Icons.Filled.Check, Color(0xFF6B7280), "Sent")
-                                                }
-                                                Icon(icon, contentDescription = statusDesc, tint = tint, modifier = Modifier.size(15.dp))
-                                            }
+                                            Icon(icon, contentDescription = statusDesc, tint = tint, modifier = Modifier.size(14.dp))
                                         }
                                     }
-                                } else null,
+                                },
                                 onTogglePlay = onTogglePlayVoice,
                             )
-                            if (message.text.isNotBlank()) {
-                                Spacer(Modifier.height(4.dp))
-                                Text(message.text, style = MaterialTheme.typography.bodyMedium, color = contentColor)
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.padding(top = 4.dp),
-                                ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = WhatsAppGreen.copy(alpha = 0.16f),
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .clickable { onTranslateInline("en") },
-                                    ) {
-                                        Text(
-                                            text = "Translate EN",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = WhatsAppGreen,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        )
-                                    }
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = WhatsAppGreen.copy(alpha = 0.16f),
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .clickable { onTranslateInline("ur") },
-                                    ) {
-                                        Text(
-                                            text = "Translate UR",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = WhatsAppGreen,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        )
-                                    }
-                                }
-                            }
                         } else {
                             val localBytes = message.localPendingMediaBytes
                             if (localBytes != null && message.mediaDocPath.isBlank() && message.imageUrl.isBlank()) {
@@ -2032,7 +2003,7 @@ private fun ChatRoomBubble(
                     }
                 }
 
-                if (!isPlainVoice) {
+                if (!isCompactVoice) {
                     Spacer(Modifier.height(2.dp))
                     Row(
                         modifier = Modifier.align(Alignment.End),

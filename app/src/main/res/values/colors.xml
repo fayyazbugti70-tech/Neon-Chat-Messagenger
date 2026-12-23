@@ -8,5 +8,5 @@
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
     <color name="ic_launcher_background">#000000</color>
-    <color name="splash_navy_bg">#FF14182B</color>
+    <color name="splash_brand_blue">#FF0088FF</color>
 </resources>

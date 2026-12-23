@@ -1168,6 +1168,8 @@ class NeonChatViewModel(
     }
 
     fun markViewOnceOpened(chatId: String, message: ChatMessage) {
+        // Sender can replay unlimited times; never mark as opened or delete sender's cache
+        if (message.senderId == currentUserId) return
         val msgId = message.id
         if (msgId.isNotBlank()) {
             _locallyOpenedViewOnceIds.value = _locallyOpenedViewOnceIds.value + msgId

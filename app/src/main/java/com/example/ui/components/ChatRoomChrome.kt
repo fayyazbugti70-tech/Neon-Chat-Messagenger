@@ -380,6 +380,7 @@ fun ViewOnceMessageChip(
     durationSec: Int,
     isMine: Boolean,
     isOpened: Boolean,
+    isPlaying: Boolean = false,
     onOpen: () -> Unit,
 ) {
     val durText = "%d:%02d".format(durationSec / 60, durationSec % 60)
@@ -391,10 +392,21 @@ fun ViewOnceMessageChip(
 
     when {
         isMine -> {
+            val canPlaySenderVoice = messageType == "VOICE"
+            val chipModifier = if (canPlaySenderVoice) {
+                Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(onClick = onOpen)
+                    .testTag("view_once_sender_voice_chip")
+            } else {
+                Modifier
+            }
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = if (isOpened) Color(0xFFF3F4F6) else WhatsAppGreenSoft,
                 border = BorderStroke(1.dp, if (isOpened) Color(0xFFD1D5DB) else WhatsAppGreenBorder),
+                modifier = chipModifier,
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -403,10 +415,22 @@ fun ViewOnceMessageChip(
                 ) {
                     SmallOneBadge(active = !isOpened, locked = isOpened)
                     Text(
-                        text = if (isOpened) "1-Seen $typeLabel • Opened" else "1-Seen $typeLabel • Sent",
+                        text = when {
+                            canPlaySenderVoice && isPlaying -> "1-Seen $typeLabel • Playing…"
+                            isOpened -> "1-Seen $typeLabel • Opened"
+                            else -> "1-Seen $typeLabel • Sent"
+                        },
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         color = if (isOpened) Color(0xFF6B7280) else WhatsAppGreenDeep,
                     )
+                    if (canPlaySenderVoice) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause your 1-Seen voice" else "Play your 1-Seen voice",
+                            tint = if (isOpened) Color(0xFF6B7280) else WhatsAppGreenDeep,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }
@@ -557,17 +581,15 @@ fun VoiceBubbleContent(
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        // 48dp circular sender avatar with bottom-right microphone badge
-        Box(modifier = Modifier.size(50.dp)) {
+        // 40dp circular sender avatar with bottom-right microphone badge
+        Box(modifier = Modifier.size(42.dp)) {
             LiveUserAvatar(
                 db = db,
                 profile = senderProfile,
                 fallbackName = fallbackName,
-                size = 48.dp,
+                size = 40.dp,
                 showOnlineDot = false,
                 viewerUid = viewerUid,
                 isAdminViewer = false,
@@ -577,7 +599,7 @@ fun VoiceBubbleContent(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .offset(x = 1.dp, y = 1.dp)
-                    .size(18.dp)
+                    .size(16.dp)
                     .clip(CircleShape)
                     .background(badgeBgColor),
                 contentAlignment = Alignment.Center,
@@ -586,16 +608,16 @@ fun VoiceBubbleContent(
                     imageVector = Icons.Filled.Mic,
                     contentDescription = "Voice message",
                     tint = iconColor,
-                    modifier = Modifier.size(13.dp),
+                    modifier = Modifier.size(11.dp),
                 )
             }
         }
 
-        // Play / Pause button with 48dp accessible touch target
+        // Play / Pause button (48dp accessible touch height, compact 32dp width)
         Box(
             modifier = Modifier
-                .size(40.dp)
                 .minimumInteractiveComponentSize()
+                .width(34.dp)
                 .clip(CircleShape)
                 .clickable(onClick = onTogglePlay)
                 .testTag("voice_play_button"),
@@ -605,11 +627,11 @@ fun VoiceBubbleContent(
                 imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                 contentDescription = if (isPlaying) "Pause voice message" else "Play voice message",
                 tint = iconColor,
-                modifier = Modifier.size(30.dp),
+                modifier = Modifier.size(26.dp),
             )
         }
 
-        // Right column: dot + waveform bars on top, duration + timestamp/ticks below
+        // Right column: dot + slim waveform bars on top, single duration + timestamp/ticks row below
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -619,19 +641,19 @@ fun VoiceBubbleContent(
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(22.dp),
+                    .height(18.dp),
             ) {
                 val h = size.height
                 val w = size.width
-                val dotRadius = 5.dp.toPx()
-                val startX = dotRadius + 6.dp.toPx()
+                val dotRadius = 4.dp.toPx()
+                val startX = dotRadius + 5.dp.toPx()
                 val waveWidth = (w - startX).coerceAtLeast(10f)
                 val slotWidth = waveWidth / bars.size
-                val barWidth = 2.4.dp.toPx().coerceAtMost(slotWidth * 0.65f)
+                val barWidth = 2.dp.toPx().coerceAtMost(slotWidth * 0.65f)
 
                 bars.forEachIndexed { idx, amp ->
                     val frac = idx.toFloat() / bars.size.toFloat()
-                    val barH = (h * amp).coerceAtLeast(3.dp.toPx())
+                    val barH = (h * amp).coerceAtLeast(2.5.dp.toPx())
                     val x = startX + idx * slotWidth + (slotWidth - barWidth) / 2f
                     val y = (h - barH) / 2f
                     drawRoundRect(
@@ -650,7 +672,7 @@ fun VoiceBubbleContent(
                 )
             }
 
-            Spacer(modifier = Modifier.height(3.dp))
+            Spacer(modifier = Modifier.height(2.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -660,7 +682,7 @@ fun VoiceBubbleContent(
                 Text(
                     text = displayDuration,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Normal,
                     ),
                     color = metaColor,
@@ -671,7 +693,7 @@ fun VoiceBubbleContent(
                 } else if (timeLabel.isNotBlank()) {
                     Text(
                         text = timeLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         color = metaColor,
                         maxLines = 1,
                     )

@@ -4,12 +4,17 @@ import android.Manifest
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -149,7 +154,7 @@ class MainActivity : ComponentActivity() {
     private val pendingDeepLink = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        window.setBackgroundDrawableResource(R.color.splash_navy_bg)
+        window.setBackgroundDrawableResource(R.color.splash_brand_blue)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -204,7 +209,7 @@ private fun NeonChatRoot(
     val auth = remember { Firebase.auth }
 
     var currentUser by remember { mutableStateOf<FirebaseUser?>(auth.currentUser) }
-    var showSplash by remember { mutableStateOf(auth.currentUser == null) }
+    var showSplash by remember { mutableStateOf(true) }
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
 
@@ -217,29 +222,21 @@ private fun NeonChatRoot(
     }
 
     LaunchedEffect(Unit) {
+        // Hard 1s cap on splash overlay so launch never stalls 3-4s on network/sync
+        val fallbackTimer = launch {
+            delay(1_000L)
+            showSplash = false
+        }
         val existing = auth.currentUser
         if (existing != null) {
-            val adminUser = isSoleAdmin(existing.email, existing.isEmailVerified)
-            if (!adminUser) {
-                val serverProf = withTimeoutOrNull(2_000L) {
-                    repository.fetchMyProfileFromServer(existing.uid).getOrNull()
-                }
-                if (serverProf?.isBanned == true) {
-                    val reason = serverProf.banReason.trim()
-                        .ifBlank { "Account is banned until unbanned by admin." }
-                    signOut(credentialManager = credentialManager, scope = scope) {
-                        currentUser = null
-                        authError = "Account banned: $reason"
-                        showSplash = false
-                    }
-                    return@LaunchedEffect
-                }
-            }
             currentUser = existing
+            delay(400L)
+            fallbackTimer.cancel()
             showSplash = false
             return@LaunchedEffect
         }
-        val signedIn = withTimeoutOrNull(1_400L) {
+        val startMs = SystemClock.elapsedRealtime()
+        val signedIn = withTimeoutOrNull(900L) {
             attemptAutoSignIn(
                 context = context,
                 credentialManager = credentialManager,
@@ -247,77 +244,71 @@ private fun NeonChatRoot(
         } ?: false
         if (signedIn || auth.currentUser != null) {
             currentUser = auth.currentUser
-        } else {
-            delay(350)
         }
+        val elapsedMs = SystemClock.elapsedRealtime() - startMs
+        val minDisplayRemaining = (400L - elapsedMs).coerceAtLeast(0L)
+        if (minDisplayRemaining > 0L) delay(minDisplayRemaining)
+        fallbackTimer.cancel()
         showSplash = false
     }
 
-    if (showSplash) {
-        NeonChatTheme(darkTheme = false) {
-            SplashScreen()
-        }
-        return
-    }
-
-    val user = currentUser
-    if (user == null) {
-        NeonChatTheme(darkTheme = false) {
-            SignInScreen(
-                isSigningIn = isSigningIn,
-                errorMessage = authError,
-                onGoogleSignIn = {
-                    if (isSigningIn) return@SignInScreen
-                    authError = null
-                    isSigningIn = true
-                    onGoogleSignInClicked(
-                        context = context,
-                        credentialManager = credentialManager,
-                        onAuthSuccess = {
-                            val signedUser = auth.currentUser
-                            if (signedUser == null) {
-                                isSigningIn = false
-                                currentUser = null
-                                return@onGoogleSignInClicked
-                            }
-                            scope.launch {
-                                val serverCheck = repository.fetchMyProfileFromServer(signedUser.uid)
-                                val serverProf = serverCheck.getOrNull()
-                                val adminUser = isSoleAdmin(signedUser.email, signedUser.isEmailVerified)
-                                if (serverProf?.isBanned == true && !adminUser) {
-                                    val reason = serverProf.banReason.trim()
-                                        .ifBlank { "Account is banned until unbanned by admin." }
-                                    signOut(credentialManager = credentialManager, scope = scope) {
-                                        currentUser = null
-                                        isSigningIn = false
-                                        authError = "Account banned: $reason"
-                                    }
-                                } else {
+    Box(modifier = Modifier.fillMaxSize()) {
+        val user = currentUser
+        if (user == null) {
+            NeonChatTheme(darkTheme = false) {
+                SignInScreen(
+                    isSigningIn = isSigningIn,
+                    errorMessage = authError,
+                    onGoogleSignIn = {
+                        if (isSigningIn) return@SignInScreen
+                        authError = null
+                        isSigningIn = true
+                        onGoogleSignInClicked(
+                            context = context,
+                            credentialManager = credentialManager,
+                            onAuthSuccess = {
+                                val signedUser = auth.currentUser
+                                if (signedUser == null) {
                                     isSigningIn = false
-                                    authError = null
-                                    currentUser = signedUser
+                                    currentUser = null
+                                    return@onGoogleSignInClicked
                                 }
-                            }
-                        },
-                        onAuthError = { msg ->
-                            isSigningIn = false
-                            authError = msg
-                        },
-                        scope = scope,
-                        onAuthCancelled = {
-                            isSigningIn = false
-                            authError = null
-                        },
-                    )
-                },
-                onDismissError = { authError = null },
-            )
-        }
-        return
-    }
-
-    // Authenticated session keyed strictly by UID so switching accounts resets all streams/caches cleanly
-    key(user.uid) {
+                                scope.launch {
+                                    val serverCheck = repository.fetchMyProfileFromServer(signedUser.uid)
+                                    val serverProf = serverCheck.getOrNull()
+                                    val adminUser = isSoleAdmin(signedUser.email, signedUser.isEmailVerified)
+                                    if (serverProf?.isBanned == true && !adminUser) {
+                                        val reason = serverProf.banReason.trim()
+                                            .ifBlank { "Account is banned until unbanned by admin." }
+                                        signOut(credentialManager = credentialManager, scope = scope) {
+                                            currentUser = null
+                                            isSigningIn = false
+                                            authError = "Account banned: $reason"
+                                        }
+                                    } else {
+                                        isSigningIn = false
+                                        authError = null
+                                        currentUser = signedUser
+                                    }
+                                }
+                            },
+                            onAuthError = { msg ->
+                                isSigningIn = false
+                                authError = msg
+                            },
+                            scope = scope,
+                            onAuthCancelled = {
+                                isSigningIn = false
+                                authError = null
+                            },
+                        )
+                    },
+                    onDismissError = { authError = null },
+                )
+            }
+        } else {
+        // Authenticated session keyed strictly by UID so switching accounts resets all streams/caches cleanly
+        key(user.uid) {
         val appContext = context.applicationContext
         val vm: NeonChatViewModel = viewModel(
             key = user.uid,
@@ -358,8 +349,9 @@ private fun NeonChatRoot(
         val notifLauncher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.RequestPermission()
         ) {}
-        LaunchedEffect(user.uid) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        LaunchedEffect(user.uid, showSplash) {
+            if (!showSplash &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 !NeonNotifications.hasNotificationPermission(context)
             ) {
                 notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -524,6 +516,21 @@ private fun NeonChatRoot(
                         }
                     }
                 }
+            }
+        }
+        }
+        }
+
+        AnimatedVisibility(
+            visible = showSplash,
+            enter = EnterTransition.None,
+            exit = fadeOut(animationSpec = tween(durationMillis = 180)),
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(100f),
+        ) {
+            NeonChatTheme(darkTheme = false) {
+                SplashScreen()
             }
         }
     }
