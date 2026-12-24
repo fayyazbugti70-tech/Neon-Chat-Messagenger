@@ -18,6 +18,7 @@ data class ChatPrefsSnapshot(
     val hiddenMessageIds: Set<String> = emptySet(),
     val deletedChatIds: Set<String> = emptySet(),
     val deletedChatCutoffsMs: Map<String, Long> = emptyMap(),
+    val storyContactUids: Set<String> = emptySet(),
     val drafts: Map<String, String> = emptyMap(),
     val hasCompletedProfile: Boolean = false,
     val cachedProfile: UserProfile? = null,
@@ -63,6 +64,7 @@ class ChatPrefs(context: Context, userId: String) {
             hiddenMessageIds = prefs.getStringSet("hidden_msgs", emptySet())?.toSet().orEmpty(),
             deletedChatIds = prefs.getStringSet("deleted_chats", emptySet())?.toSet().orEmpty(),
             deletedChatCutoffsMs = deletedCutoffs,
+            storyContactUids = prefs.getStringSet("story_contact_uids", emptySet())?.toSet().orEmpty(),
             drafts = draftMap,
             hasCompletedProfile = completed,
             cachedProfile = cachedProf,
@@ -94,6 +96,8 @@ class ChatPrefs(context: Context, userId: String) {
     private fun encodeProfileJson(p: UserProfile): String {
         val allowedArr = JSONArray()
         p.profileAllowedUids.forEach { allowedArr.put(it) }
+        val storyContactsArr = JSONArray()
+        p.storyContactUids.forEach { storyContactsArr.put(it) }
         return JSONObject().apply {
             put("id", p.id)
             put("uid", p.resolvedUid)
@@ -115,6 +119,7 @@ class ChatPrefs(context: Context, userId: String) {
             put("profileVisibility", p.profileVisibility)
             put("profileMaxAllowed", p.profileMaxAllowed)
             put("profileAllowedUids", allowedArr)
+            put("storyContactUids", storyContactsArr)
             put("darkModeEnabled", p.darkModeEnabled)
             put("notificationsEnabled", p.notificationsEnabled)
             put("readReceiptsEnabled", p.readReceiptsEnabled)
@@ -130,6 +135,15 @@ class ChatPrefs(context: Context, userId: String) {
             if (allowedArr != null) {
                 for (i in 0 until allowedArr.length()) {
                     val v = allowedArr.optString(i)
+                    if (v.isNotBlank()) add(v)
+                }
+            }
+        }
+        val storyContactsArr = o.optJSONArray("storyContactUids")
+        val storyContacts = buildList {
+            if (storyContactsArr != null) {
+                for (i in 0 until storyContactsArr.length()) {
+                    val v = storyContactsArr.optString(i)
                     if (v.isNotBlank()) add(v)
                 }
             }
@@ -157,6 +171,7 @@ class ChatPrefs(context: Context, userId: String) {
             profileVisibility = o.optString("profileVisibility", "everyone").ifBlank { "everyone" },
             profileMaxAllowed = o.optLong("profileMaxAllowed", 0L),
             profileAllowedUids = allowed,
+            storyContactUids = storyContacts,
             darkModeEnabled = o.optBoolean("darkModeEnabled", false),
             notificationsEnabled = o.optBoolean("notificationsEnabled", true),
             readReceiptsEnabled = o.optBoolean("readReceiptsEnabled", true),
@@ -242,6 +257,33 @@ class ChatPrefs(context: Context, userId: String) {
         val current = prefs.getStringSet("deleted_chats", emptySet())?.toMutableSet() ?: mutableSetOf()
         if (current.remove(chatId)) {
             prefs.edit().putStringSet("deleted_chats", current).commit()
+            _state.value = load()
+        }
+    }
+
+    fun addStoryContactUid(uid: String) {
+        if (uid.isBlank()) return
+        val current = prefs.getStringSet("story_contact_uids", emptySet())?.toMutableSet() ?: mutableSetOf()
+        if (current.add(uid)) {
+            prefs.edit().putStringSet("story_contact_uids", current).apply()
+            _state.value = load()
+        }
+    }
+
+    fun removeStoryContactUid(uid: String) {
+        if (uid.isBlank()) return
+        val current = prefs.getStringSet("story_contact_uids", emptySet())?.toMutableSet() ?: mutableSetOf()
+        if (current.remove(uid)) {
+            prefs.edit().putStringSet("story_contact_uids", current).apply()
+            _state.value = load()
+        }
+    }
+
+    fun syncStoryContactUids(uids: Collection<String>) {
+        val clean = uids.filter { it.isNotBlank() }.toSet()
+        val current = prefs.getStringSet("story_contact_uids", emptySet())?.toSet().orEmpty()
+        if (clean != current) {
+            prefs.edit().putStringSet("story_contact_uids", clean).apply()
             _state.value = load()
         }
     }

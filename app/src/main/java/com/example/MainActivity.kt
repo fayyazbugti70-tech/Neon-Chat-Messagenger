@@ -13,8 +13,16 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +41,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.zIndex
@@ -78,11 +88,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
@@ -148,7 +160,8 @@ private object Routes {
 private data class BottomTab(
     val route: String,
     val label: String,
-    val icon: ImageVector,
+    val activeIcon: ImageVector,
+    val inactiveIcon: ImageVector,
 )
 
 class MainActivity : ComponentActivity() {
@@ -558,15 +571,13 @@ private fun NeonChatMainShell(
 
     val tabs = remember(viewModel.isAdmin) {
         buildList {
-            add(BottomTab(Routes.CHATS, "Chats", Icons.Filled.ChatBubble))
-            add(BottomTab(Routes.STORIES, "Story", NeonIcons.StoryFilled))
+            add(BottomTab(Routes.CHATS, "Chats", Icons.Filled.ChatBubble, Icons.Outlined.ChatBubbleOutline))
+            add(BottomTab(Routes.STORIES, "Story", NeonIcons.StoryFilled, NeonIcons.Story))
             if (viewModel.isAdmin) {
-                add(BottomTab(Routes.ADMIN, "Admin", NeonIcons.AdminShieldFilled))
-                add(BottomTab(Routes.UPDATES, "Notices", Icons.Filled.Campaign))
-            } else {
-                add(BottomTab(Routes.UPDATES, "Notices", Icons.Filled.Campaign))
+                add(BottomTab(Routes.ADMIN, "Moderation", NeonIcons.AdminShieldFilled, NeonIcons.AdminShield))
             }
-            add(BottomTab(Routes.SETTINGS, "Settings", Icons.Filled.Settings))
+            add(BottomTab(Routes.UPDATES, "Notices", Icons.Filled.Campaign, Icons.Outlined.Campaign))
+            add(BottomTab(Routes.SETTINGS, "Settings", Icons.Filled.Settings, Icons.Outlined.Settings))
         }
     }
 
@@ -616,7 +627,7 @@ private fun NeonChatMainShell(
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { navigateToTab(tab.route) },
-                                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                icon = { Icon(if (selected) tab.activeIcon else tab.inactiveIcon, contentDescription = tab.label) },
                                 label = { Text(tab.label, maxLines = 1) },
                                 modifier = Modifier.testTag("rail_${tab.route}"),
                             )
@@ -687,91 +698,68 @@ private fun NeonChatMainShell(
                 }
             }
 
-            // Snackbar host positioned above floating glass nav bar
+            // Snackbar host positioned above floating sky-blue gradient nav pill
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = if (showBottomBar && !useRail) 88.dp else 16.dp),
+                    .padding(bottom = if (showBottomBar && !useRail) 96.dp else 16.dp),
             )
 
-            // Floating translucent frosted glass pill navigation bar
+            // Floating Sky Blue gradient pill navigation bar
             if (showBottomBar && !useRail) {
-                val pillBg = if (isDark) Color(0xE0111C33) else Color(0xE6FFFFFF)
-                val pillBorder = if (isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.92f)
-                val dividerColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f)
+                val barShape = RoundedCornerShape(50.dp)
+                val barGradient = Brush.linearGradient(
+                    colors = listOf(Color(0xFF29B6F6), Color(0xFF0288D1)),
+                )
+                val activePillBg = Color(0xFFFFFFFF)
+                val activeContentColor = Color(0xFF0288D1)
+                val inactiveIconColor = Color(0xFFE1F5FE)
+                val isCompactCount = tabs.size >= 5
 
-                Surface(
-                    shape = RoundedCornerShape(26.dp),
-                    color = pillBg,
-                    border = BorderStroke(1.dp, pillBorder),
-                    shadowElevation = 14.dp,
+                Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 12.dp)
-                        .height(68.dp),
+                        .padding(bottom = 20.dp)
+                        .fillMaxWidth(0.92f)
+                        .widthIn(max = 400.dp)
+                        .shadow(
+                            elevation = 12.dp,
+                            shape = barShape,
+                            ambientColor = Color(0xFF0288D1).copy(alpha = 0.35f),
+                            spotColor = Color(0xFF0288D1).copy(alpha = 0.35f),
+                            clip = false,
+                        )
+                        .clip(barShape)
+                        .background(barGradient)
+                        .padding(
+                            horizontal = if (isCompactCount) 8.dp else 14.dp,
+                            vertical = 8.dp,
+                        ),
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        GlassNavItem(
-                            label = "Chats",
-                            icon = if (currentRoute == Routes.CHATS) Icons.Filled.ChatBubble else Icons.Outlined.ChatBubbleOutline,
-                            iconTint = if (currentRoute == Routes.CHATS) Color(0xFF0066FF) else MaterialTheme.colorScheme.onSurface,
-                            selected = currentRoute == Routes.CHATS,
-                            onClick = { navigateToTab(Routes.CHATS) },
-                            tag = "nav_${Routes.CHATS}",
-                            modifier = Modifier.weight(1f),
-                        )
-                        GlassVerticalDivider(color = dividerColor)
-                        GlassNavItem(
-                            label = "Story",
-                            icon = if (currentRoute == Routes.STORIES) NeonIcons.StoryFilled else NeonIcons.Story,
-                            iconTint = Color(0xFF0066FF),
-                            selected = currentRoute == Routes.STORIES,
-                            onClick = { navigateToTab(Routes.STORIES) },
-                            tag = "nav_${Routes.STORIES}",
-                            modifier = Modifier.weight(1f),
-                        )
-                        GlassVerticalDivider(color = dividerColor)
-                        if (viewModel.isAdmin) {
-                            GlassNavItem(
-                                label = "Admin",
-                                icon = if (currentRoute == Routes.ADMIN) NeonIcons.AdminShieldFilled else NeonIcons.AdminShield,
-                                iconTint = Color(0xFF0066FF),
-                                selected = currentRoute == Routes.ADMIN,
-                                badgeCount = unresolvedAdminCount,
-                                onClick = { navigateToTab(Routes.ADMIN) },
-                                tag = "nav_${Routes.ADMIN}",
-                                modifier = Modifier.weight(1f),
-                            )
-                        } else {
-                            GlassNavItem(
-                                label = "Notices",
-                                icon = if (currentRoute == Routes.UPDATES) Icons.Filled.Campaign else Icons.Outlined.Campaign,
-                                iconTint = if (currentRoute == Routes.UPDATES) Color(0xFF0066FF) else if (isDark) MaterialTheme.colorScheme.onSurface else Color(0xFF0D1B3E),
-                                selected = currentRoute == Routes.UPDATES,
-                                onClick = { navigateToTab(Routes.UPDATES) },
-                                tag = "nav_${Routes.UPDATES}",
-                                modifier = Modifier.weight(1f),
+                        tabs.forEach { tab ->
+                            val isSelected = currentRoute == tab.route
+                            val showDot = tab.route == Routes.ADMIN && unresolvedAdminCount > 0
+                            PillNavItem(
+                                label = tab.label,
+                                icon = if (isSelected) tab.activeIcon else tab.inactiveIcon,
+                                selected = isSelected,
+                                activePillColor = activePillBg,
+                                activeContentColor = activeContentColor,
+                                inactiveIconColor = inactiveIconColor,
+                                showBadgeDot = showDot,
+                                compact = isCompactCount,
+                                onClick = { navigateToTab(tab.route) },
+                                tag = "nav_${tab.route}",
                             )
                         }
-                        GlassVerticalDivider(color = dividerColor)
-                        GlassNavItem(
-                            label = "Settings",
-                            icon = if (currentRoute == Routes.SETTINGS) Icons.Filled.Settings else Icons.Outlined.Settings,
-                            iconTint = if (currentRoute == Routes.SETTINGS) Color(0xFF0066FF) else if (isDark) MaterialTheme.colorScheme.onSurface else Color(0xFF0D1B3E),
-                            selected = currentRoute == Routes.SETTINGS,
-                            onClick = { navigateToTab(Routes.SETTINGS) },
-                            tag = "nav_${Routes.SETTINGS}",
-                            modifier = Modifier.weight(1f),
-                        )
                     }
                 }
             }
@@ -780,84 +768,102 @@ private fun NeonChatMainShell(
 }
 
 @Composable
-private fun GlassVerticalDivider(color: Color) {
-    Box(
-        modifier = Modifier
-            .size(width = 1.dp, height = 34.dp)
-            .background(color),
-    )
-}
-
-@Composable
-private fun GlassNavItem(
+private fun PillNavItem(
     label: String,
     icon: ImageVector,
-    iconTint: Color,
     selected: Boolean,
+    activePillColor: Color,
+    activeContentColor: Color,
+    inactiveIconColor: Color,
+    showBadgeDot: Boolean = false,
+    compact: Boolean = false,
     onClick: () -> Unit,
     tag: String,
-    badgeCount: Int = 0,
-    modifier: Modifier = Modifier,
 ) {
-    val labelColor = if (selected) Color(0xFF0066FF) else MaterialTheme.colorScheme.onSurface
+    val pillColor by animateColorAsState(
+        targetValue = if (selected) activePillColor else Color.Transparent,
+        animationSpec = tween(durationMillis = 250),
+        label = "nav_pill_bg",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) activeContentColor else inactiveIconColor,
+        animationSpec = tween(durationMillis = 250),
+        label = "nav_pill_content",
+    )
+    val pillShape = RoundedCornerShape(30.dp)
+
     Box(
-        modifier = modifier
-            .height(58.dp)
-            .clip(RoundedCornerShape(18.dp))
+        modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .height(48.dp)
+            .shadow(
+                elevation = if (selected) 4.dp else 0.dp,
+                shape = pillShape,
+                ambientColor = Color.Black.copy(alpha = 0.12f),
+                spotColor = Color.Black.copy(alpha = 0.12f),
+                clip = false,
+            )
+            .clip(pillShape)
+            .background(pillColor)
             .clickable(onClick = onClick)
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            )
+            .padding(
+                horizontal = when {
+                    selected && compact -> 10.dp
+                    selected -> 16.dp
+                    compact -> 8.dp
+                    else -> 12.dp
+                },
+            )
             .testTag(tag),
         contentAlignment = Alignment.Center,
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = icon,
                     contentDescription = label,
-                    tint = iconTint,
-                    modifier = Modifier.size(23.dp),
+                    tint = contentColor,
+                    modifier = Modifier.size(22.dp),
                 )
-                if (badgeCount > 0) {
-                    val pillShape = RoundedCornerShape(999.dp)
+                if (showBadgeDot) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .offset(x = 8.dp, y = (-6).dp)
+                            .offset(x = 4.dp, y = (-3).dp)
                             .zIndex(10f)
-                            .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
-                            .clip(pillShape)
-                            .background(Color(0xFF0088FF))
-                            .border(width = 2.dp, color = Color.White, shape = pillShape)
-                            .padding(horizontal = 5.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = if (badgeCount > 99) "99+" else badgeCount.toString(),
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            lineHeight = 11.sp,
-                        )
-                    }
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFEF4444)),
+                    )
                 }
             }
-            Spacer(modifier = Modifier.height(3.dp))
-            Text(
-                text = label,
-                fontSize = 11.5.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                color = labelColor,
-                maxLines = 1,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Box(
-                modifier = Modifier
-                    .size(width = 44.dp, height = 3.5.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(if (selected) Color(0xFF0066FF) else Color.Transparent),
-            )
+            AnimatedVisibility(
+                visible = selected,
+                enter = fadeIn(tween(180)) + expandHorizontally(expandFrom = Alignment.Start),
+                exit = fadeOut(tween(120)) + shrinkHorizontally(shrinkTowards = Alignment.Start),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = label,
+                        fontSize = if (compact) 12.sp else 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = contentColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }

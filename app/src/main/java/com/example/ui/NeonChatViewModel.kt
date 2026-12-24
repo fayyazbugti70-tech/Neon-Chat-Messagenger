@@ -191,6 +191,9 @@ class NeonChatViewModel(
                         merged.username.isNotBlank()
                     ) {
                         chatPrefs.saveCachedProfile(merged)
+                        merged.storyContactUids.forEach { uid ->
+                            if (uid.isNotBlank()) profileCache.ensureListening(uid)
+                        }
                     }
                 }
                 UiState.Success(merged)
@@ -1173,6 +1176,7 @@ class NeonChatViewModel(
                                         )
                                         _pendingCreatedChats.value = _pendingCreatedChats.value + (thread.id to cleanThread)
                                         _activeChatId.value = thread.id
+                                        recordStoryContactUid(partnerUid)
                                         launch { profileCache.refreshUser(partnerUid) }
                                         onResult(false, "Account verified — chat added!")
                                         onOpenChat(thread.id)
@@ -2384,6 +2388,10 @@ class NeonChatViewModel(
     }
 
     fun toggleUserBan(targetUid: String, banned: Boolean, reason: String = "") {
+        if (banned && profileCache.get(targetUid)?.isProtectedAccount == true) {
+            _toastEvents.tryEmit("This account is protected and cannot be banned.")
+            return
+        }
         val finalReason = if (banned) {
             reason.trim().ifBlank { formatModeratorBanReason(currentUserEmail) }
         } else {
@@ -2460,6 +2468,11 @@ class NeonChatViewModel(
         onError: () -> Unit = {},
         onDone: () -> Unit = {},
     ) {
+        if (category.equals("REPORT", ignoreCase = true) && targetUid.isNotBlank() && profileCache.get(targetUid)?.isProtectedAccount == true) {
+            _toastEvents.tryEmit("This account is protected and cannot be reported or auto-banned.")
+            onError()
+            return
+        }
         viewModelScope.launch {
             repository.submitReport(category, subject, details, targetUid)
                 .onSuccess {
@@ -2522,6 +2535,101 @@ class NeonChatViewModel(
                 profileAllowedUids = profileAllowedUids,
             ).onFailure { err ->
                 _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not sync privacy settings."))
+            }
+        }
+    }
+
+    private fun recordStoryContactUid(targetUid: String) {
+        if (targetUid.isBlank() || targetUid == currentUserId) return
+        val curProfile = _localSavedProfile.value ?: (myProfileState.value as? UiState.Success)?.data
+        val mergedList = (chatPrefsState.value.storyContactUids + curProfile?.storyContactUids.orEmpty() + targetUid)
+            .filter { it.isNotBlank() && it != currentUserId }
+            .distinct()
+            .take(200)
+        chatPrefs.addStoryContactUid(targetUid)
+        if (curProfile != null) {
+            val updated = curProfile.copy(storyContactUids = mergedList)
+            _localSavedProfile.value = updated
+            chatPrefs.saveCachedProfile(updated)
+            profileCache.putOptimistic(updated)
+        }
+        profileCache.ensureListening(targetUid)
+        viewModelScope.launch {
+            repository.updateStoryContactUids(mergedList).onFailure { err ->
+                _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not sync added friend."))
+            }
+        }
+    }
+
+    fun addStoryFriendByUsername(
+        rawUsername: String,
+        onResult: (isError: Boolean, message: String) -> Unit,
+    ) {
+        val clean = rawUsername.trim().removePrefix("@").replace(Regex("\\s+"), "").lowercase()
+        if (clean.isEmpty()) {
+            onResult(true, "Enter a @username first.")
+            return
+        }
+        val myProfile = (myProfileState.value as? UiState.Success)?.data
+        val selfUsername = myProfile?.usernameLower?.ifBlank {
+            myProfile.username.trim().removePrefix("@").lowercase()
+        }.orEmpty()
+        if (selfUsername.isNotBlank() && clean == selfUsername) {
+            onResult(true, "Cannot add your own @username")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                repository.findUserByUsername(
+                    rawUsername = clean,
+                    cachedProfiles = profileCache.profiles.value.values,
+                )
+                    .onSuccess { found ->
+                        when {
+                            found == null -> onResult(true, "@$clean not found")
+                            found.resolvedUid == currentUserId -> onResult(true, "Cannot add your own @username")
+                            isBlockedBy(found.resolvedUid) -> onResult(true, "You have been blocked")
+                            found.resolvedUid in iBlockedUids.value -> onResult(true, "Unblock @$clean first")
+                            else -> {
+                                val partnerUid = found.resolvedUid
+                                profileCache.put(found)
+                                profileCache.ensureListening(partnerUid)
+                                recordStoryContactUid(partnerUid)
+                                val theyAddedMe = currentUserId in found.storyContactUids
+                                val msg = if (theyAddedMe) {
+                                    "Added @${found.username} — mutual stories unlocked!"
+                                } else {
+                                    "Added @${found.username} — waiting for them to add you back."
+                                }
+                                onResult(false, msg)
+                            }
+                        }
+                    }
+                    .onFailure { err ->
+                        onResult(true, extractFirestoreMessage(err, "Could not look up @$clean right now."))
+                    }
+            } catch (e: CancellationException) {
+                throw e
+            }
+        }
+    }
+
+    fun removeStoryFriend(targetUid: String) {
+        if (targetUid.isBlank()) return
+        val curProfile = _localSavedProfile.value ?: (myProfileState.value as? UiState.Success)?.data
+        val nextList = (chatPrefsState.value.storyContactUids + curProfile?.storyContactUids.orEmpty())
+            .filter { it.isNotBlank() && it != targetUid && it != currentUserId }
+            .distinct()
+        chatPrefs.removeStoryContactUid(targetUid)
+        if (curProfile != null) {
+            val updated = curProfile.copy(storyContactUids = nextList)
+            _localSavedProfile.value = updated
+            chatPrefs.saveCachedProfile(updated)
+            profileCache.putOptimistic(updated)
+        }
+        viewModelScope.launch {
+            repository.updateStoryContactUids(nextList).onFailure { err ->
+                _toastEvents.tryEmit(extractFirestoreMessage(err, "Could not update story friends list."))
             }
         }
     }

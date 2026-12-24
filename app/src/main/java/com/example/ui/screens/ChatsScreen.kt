@@ -474,7 +474,10 @@ fun ChatsScreen(
                                         },
                                     )
                                 }
-                                if (selectedPartnerIds.isNotEmpty()) {
+                                val reportableSelectedPartners = selectedPartnerIds.filter {
+                                    liveProfiles[it]?.isProtectedAccount != true
+                                }
+                                if (reportableSelectedPartners.isNotEmpty()) {
                                     DropdownMenuItem(
                                         text = {
                                             Text(
@@ -486,7 +489,7 @@ fun ChatsScreen(
                                         modifier = Modifier.testTag("chats_selection_report_item"),
                                         onClick = {
                                             showSelectionPopup = false
-                                            val target = selectedPartnerIds.first()
+                                            val target = reportableSelectedPartners.first()
                                             selectedChatIds = emptySet()
                                             viewModel.submitReport(
                                                 category = "REPORT",
@@ -1188,7 +1191,7 @@ fun ChatsScreen(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
-                    .padding(end = 18.dp, bottom = 98.dp)
+                    .padding(end = 18.dp, bottom = 104.dp)
                     .size(58.dp)
                     .shadow(10.dp, CircleShape, ambientColor = Color(0xFF005EFF), spotColor = Color(0xFF005EFF))
                     .clip(CircleShape)
@@ -1563,7 +1566,7 @@ fun ChatsScreen(
                                     modifier = Modifier.size(22.dp),
                                 )
                             }
-                            if (p.resolvedUid.isNotBlank() && p.resolvedUid != viewModel.currentUserId) {
+                            if (p.resolvedUid.isNotBlank() && p.resolvedUid != viewModel.currentUserId && !p.isProtectedAccount) {
                                 IconButton(
                                     onClick = {
                                         val uid = p.resolvedUid
@@ -1601,7 +1604,7 @@ fun ChatsScreen(
                 .filterNot { it.isGroup }
                 .mapNotNull { liveProfiles[it.partnerUid(viewModel.currentUserId)] }
             (fromThreads + directoryUsers)
-                .filter { it.resolvedUid.isNotBlank() && it.resolvedUid != viewModel.currentUserId }
+                .filter { it.resolvedUid.isNotBlank() && it.resolvedUid != viewModel.currentUserId && !it.isProtectedAccount }
                 .distinctBy { it.resolvedUid }
         }
         AlertDialog(

@@ -92,6 +92,7 @@ service cloud.firestore {
              (!('profileVisibility' in data) || (data.profileVisibility == 'everyone' || data.profileVisibility == 'selected' || data.profileVisibility == 'nobody')) &&
              (!('profileMaxAllowed' in data) || (data.profileMaxAllowed is int && data.profileMaxAllowed >= 0 && data.profileMaxAllowed <= 200)) &&
              (!('profileAllowedUids' in data) || (data.profileAllowedUids is list && data.profileAllowedUids.size() <= 200)) &&
+             (!('storyContactUids' in data) || (data.storyContactUids is list && data.storyContactUids.size() <= 200)) &&
              (!('darkModeEnabled' in data) || data.darkModeEnabled is bool) &&
              (!('notificationsEnabled' in data) || data.notificationsEnabled is bool) &&
              (!('readReceiptsEnabled' in data) || data.readReceiptsEnabled is bool) &&
@@ -336,6 +337,7 @@ service cloud.firestore {
                          'avatarUrl', 'avatarMediaPath', 'avatarMediaVersion', 'profileVersion',
                          'role', 'isBanned', 'verified', 'online', 'profileCompleted',
                          'showOnlineStatus', 'profileVisibility', 'profileMaxAllowed', 'profileAllowedUids',
+                         'storyContactUids',
                          'darkModeEnabled', 'notificationsEnabled',
                          'readReceiptsEnabled', 'lastSeen', 'createdAt', 'updatedAt'
                        ]) &&
@@ -361,7 +363,7 @@ service cloud.firestore {
                             'uid', 'displayName', 'username', 'usernameLower', 'email', 'bio',
                             'avatarUrl', 'avatarMediaPath', 'avatarMediaVersion', 'profileVersion',
                             'role', 'isBanned', 'online', 'profileCompleted', 'showOnlineStatus', 'profileVisibility',
-                            'profileMaxAllowed', 'profileAllowedUids', 'darkModeEnabled',
+                            'profileMaxAllowed', 'profileAllowedUids', 'storyContactUids', 'darkModeEnabled',
                             'notificationsEnabled', 'readReceiptsEnabled', 'lastSeen', 'createdAt', 'updatedAt'
                           ])) ||
                          // Sole Admin can ban/unban (with optional reason) or toggle blue-tick verified badge on any user
@@ -694,7 +696,8 @@ service cloud.firestore {
                        incoming().resolved == false &&
                        incoming().keys().hasAll(['reporterUid', 'category', 'subject', 'details', 'resolved', 'createdAt']) &&
                        incoming().keys().hasOnly(['reporterUid', 'reporterEmail', 'category', 'subject', 'details', 'targetUid', 'resolved', 'createdAt']) &&
-                       isValidAdminReport(incoming());
+                       isValidAdminReport(incoming()) &&
+                       !(incoming().category == 'REPORT' && ('targetUid' in incoming()) && incoming().targetUid.size() > 0 && isTargetAdmin(incoming().targetUid));
       allow get, list, update, delete: if isAdmin();
     }
 
@@ -728,6 +731,7 @@ service cloud.firestore {
       allow create: if isValidId(targetUid) &&
                        isNotBanned() &&
                        request.auth.uid != targetUid &&
+                       !isTargetAdmin(targetUid) &&
                        incoming().keys().hasAll([
                          'targetUid', 'uniqueReportCount', 'reporterUids',
                          'autoBanThreshold', 'reasons', 'status', 'lastReportedAt', 'updatedAt'
@@ -749,6 +753,7 @@ service cloud.firestore {
                          (
                            isNotBanned() &&
                            request.auth.uid != targetUid &&
+                           !isTargetAdmin(targetUid) &&
                            isValidUserReportSummary(incoming(), targetUid) &&
                            !exists(/databases/$(database)/documents/user_reports/$(targetUid)/reporters/$(request.auth.uid)) &&
                            existsAfter(/databases/$(database)/documents/user_reports/$(targetUid)/reporters/$(request.auth.uid)) &&
@@ -777,6 +782,7 @@ service cloud.firestore {
                          isNotBanned() &&
                          isOwner(reporterUid) &&
                          reporterUid != targetUid &&
+                         !isTargetAdmin(targetUid) &&
                          incoming().reporterUid == request.auth.uid &&
                          incoming().targetUid == targetUid &&
                          isBoundedString(incoming().reason, 1, 200) &&

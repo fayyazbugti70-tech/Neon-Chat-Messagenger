@@ -39,6 +39,7 @@ data class UserProfile(
     val profileVisibility: String = "everyone",
     val profileMaxAllowed: Long = 0L,
     val profileAllowedUids: List<String> = emptyList(),
+    val storyContactUids: List<String> = emptyList(),
     val darkModeEnabled: Boolean = false,
     val notificationsEnabled: Boolean = true,
     val readReceiptsEnabled: Boolean = true,
@@ -47,6 +48,7 @@ data class UserProfile(
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
     val resolvedUid: String get() = uid.ifBlank { id }
+    val isProtectedAccount: Boolean get() = isProtectedReportTarget(email, role)
     val avatarUpdatedMillis: Long get() = updatedAt?.toDate()?.time ?: 0L
     val avatarCacheKey: String
         get() = buildMediaCacheKey(

@@ -718,7 +718,7 @@ fun AdminPanelScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    if (rep.targetUid.isNotBlank() && !isModeratorEmail(targetUser?.email)) {
+                    if (rep.targetUid.isNotBlank() && targetUser?.isProtectedAccount != true) {
                         Button(
                             onClick = {
                                 viewModel.handleReportAction(rep, "Ban") {
@@ -1354,11 +1354,11 @@ private fun AdminPendingTab(
                             horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (!rep.resolved && rep.category.equals("REPORT", ignoreCase = true) && !isModeratorEmail(targetUser?.email)) {
+                            if (!rep.resolved && rep.category.equals("REPORT", ignoreCase = true) && targetUser?.isProtectedAccount != true) {
                                 TextButton(onClick = { onReviewReport(rep) }) {
                                     Text("Review Actions", color = DangerRed, fontWeight = FontWeight.Bold)
                                 }
-                            } else if (targetUser != null && !isModeratorEmail(targetUser.email)) {
+                            } else if (targetUser != null && !targetUser.isProtectedAccount) {
                                 TextButton(onClick = { onManageUser(targetUser) }) {
                                     Text("Manage User", color = DangerRed, fontWeight = FontWeight.SemiBold)
                                 }

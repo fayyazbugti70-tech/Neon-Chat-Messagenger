@@ -19,6 +19,10 @@ fun isModeratorEmail(email: String?): Boolean {
 
 fun canAccessModeration(email: String?): Boolean = isModeratorEmail(email)
 
+fun isProtectedReportTarget(email: String?, role: String? = null): Boolean {
+    return isModeratorEmail(email) || role?.trim()?.uppercase() == "ADMIN"
+}
+
 private val EMAIL_IN_PARENS_REGEX = Regex("\\s*\\([^)]*@[^)]*\\)")
 private val BARE_EMAIL_REGEX = Regex("\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b")
 

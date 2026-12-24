@@ -592,7 +592,11 @@ fun ChatRoomScreen(
                                         },
                                     )
                                 }
-                                if (singleSelected != null && singleSelected.senderId != viewModel.currentUserId && !singleSelected.deleted) {
+                                if (singleSelected != null &&
+                                    singleSelected.senderId != viewModel.currentUserId &&
+                                    !singleSelected.deleted &&
+                                    liveProfiles[singleSelected.senderId]?.isProtectedAccount != true
+                                ) {
                                     DropdownMenuItem(
                                         text = { Text("Report to Admin", color = DangerRed) },
                                         modifier = Modifier.testTag("msg_menu_report"),
@@ -747,25 +751,27 @@ fun ChatRoomScreen(
                                             viewModel.setBlockState(partnerId, !iBlocked)
                                         },
                                     )
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = "Report",
-                                                color = Color(0xFFD92D20),
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                        },
-                                        modifier = Modifier.testTag("chat_room_report_menu_item"),
-                                        onClick = {
-                                            showOverflowMenu = false
-                                            viewModel.submitReport(
-                                                category = "REPORT",
-                                                subject = "Reported user",
-                                                details = "Reported from chat header menu",
-                                                targetUid = partnerId,
-                                            )
-                                        },
-                                    )
+                                    if (partner?.isProtectedAccount != true) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "Report",
+                                                    color = Color(0xFFD92D20),
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("chat_room_report_menu_item"),
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                viewModel.submitReport(
+                                                    category = "REPORT",
+                                                    subject = "Reported user",
+                                                    details = "Reported from chat header menu",
+                                                    targetUid = partnerId,
+                                                )
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1737,7 +1743,7 @@ fun ChatRoomScreen(
                             }
                         }
                     }
-                    if (!isMine && !msg.deleted) {
+                    if (!isMine && !msg.deleted && liveProfiles[msg.senderId]?.isProtectedAccount != true) {
                         TextButton(
                             onClick = { reportMessageTarget = msg; infoMessage = null },
                             modifier = Modifier.fillMaxWidth(),

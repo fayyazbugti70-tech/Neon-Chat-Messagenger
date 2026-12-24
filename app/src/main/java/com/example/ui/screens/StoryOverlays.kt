@@ -616,7 +616,7 @@ fun StoryViewerDialog(
                                         }
                                     },
                                 )
-                            } else {
+                            } else if (author?.isProtectedAccount != true) {
                                 DropdownMenuItem(
                                     text = { Text("Report story") },
                                     leadingIcon = { Icon(Icons.Filled.Flag, contentDescription = null) },

@@ -143,6 +143,10 @@ fun StoriesScreen(
     var viewedExpanded by remember { mutableStateOf(true) }
     var hiddenExpanded by remember { mutableStateOf(false) }
     var hideMenuStory by remember { mutableStateOf<StoryItem?>(null) }
+    var addUsernameInput by remember { mutableStateOf("") }
+    var addUsernameBusy by remember { mutableStateOf(false) }
+    var addUsernameFeedback by remember { mutableStateOf<String?>(null) }
+    var addUsernameIsError by remember { mutableStateOf(false) }
 
     val myProfile = liveProfiles[viewModel.currentUserId]
 
@@ -226,7 +230,7 @@ fun StoriesScreen(
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.padding(bottom = 86.dp),
+                modifier = Modifier.padding(bottom = 92.dp),
             ) {
                 SmallFloatingActionButton(
                     onClick = { showAddStoryModal = true },
@@ -285,6 +289,68 @@ fun StoriesScreen(
                 )
             }
 
+            // Add friend by @username bar for mutual story visibility
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = addUsernameInput,
+                    onValueChange = {
+                        addUsernameInput = it.take(24)
+                        if (addUsernameFeedback != null) addUsernameFeedback = null
+                    },
+                    placeholder = { Text("Add friend by @username…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("story_add_username_input"),
+                )
+                Button(
+                    onClick = {
+                        if (addUsernameBusy || addUsernameInput.isBlank()) return@Button
+                        addUsernameBusy = true
+                        addUsernameFeedback = null
+                        viewModel.addStoryFriendByUsername(addUsernameInput) { isErr, msg ->
+                            addUsernameBusy = false
+                            addUsernameIsError = isErr
+                            addUsernameFeedback = msg
+                            if (!isErr) addUsernameInput = ""
+                        }
+                    },
+                    enabled = !addUsernameBusy && addUsernameInput.isNotBlank(),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .height(52.dp)
+                        .testTag("story_add_username_button"),
+                ) {
+                    if (addUsernameBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    } else {
+                        Text("Add", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+            addUsernameFeedback?.let { feedback ->
+                Text(
+                    text = feedback,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (addUsernameIsError) DangerRed else Color(0xFF16A34A),
+                    modifier = Modifier
+                        .padding(horizontal = 18.dp, vertical = 2.dp)
+                        .testTag("story_add_username_feedback"),
+                )
+            }
+
             if (uploadProgress != null && pickedStoryUri == null) {
                 LinearProgressIndicator(color = NeonCyan, modifier = Modifier.fillMaxWidth())
                 Text(
@@ -308,11 +374,30 @@ fun StoriesScreen(
                     }
                 }
                 is UiState.Success -> {
-                    // Enforce 24h auto-expiry and mutual block filtering continuously on the client
-                    val activeStories = remember(state.data, nowMillis, mutualBlockedUids) {
-                        state.data.filter {
-                            isStoryActive(it.expiresAt, it.createdAt, nowMillis) &&
-                                it.authorId !in mutualBlockedUids
+                    // Enforce 24h auto-expiry, mutual block filtering, and strict mutual @username visibility
+                    val myAddedUids = remember(myProfile?.storyContactUids, prefs.storyContactUids) {
+                        (myProfile?.storyContactUids.orEmpty() + prefs.storyContactUids)
+                            .filter { it.isNotBlank() && it != viewModel.currentUserId }
+                            .toSet()
+                    }
+                    val mutualAddedUids = remember(myAddedUids, liveProfiles, viewModel.currentUserId) {
+                        myAddedUids.filter { friendUid ->
+                            viewModel.currentUserId in (liveProfiles[friendUid]?.storyContactUids.orEmpty())
+                        }.toSet()
+                    }
+                    val activeStories = remember(
+                        state.data,
+                        nowMillis,
+                        mutualBlockedUids,
+                        mutualAddedUids,
+                        viewModel.currentUserId,
+                    ) {
+                        state.data.filter { story ->
+                            val isMine = story.authorId == viewModel.currentUserId
+                            val isMutualFriend = story.authorId in mutualAddedUids
+                            isStoryActive(story.expiresAt, story.createdAt, nowMillis) &&
+                                story.authorId !in mutualBlockedUids &&
+                                (isMine || isMutualFriend)
                         }
                     }
                     val q = searchQuery.trim().removePrefix("@").lowercase()
@@ -552,42 +637,68 @@ fun StoriesScreen(
                             }
                         }
 
-                        // Viewed updates collapsible section
-                        item(key = "viewed_header") {
-                            SectionSubLabel(
-                                title = if (viewedStories.isEmpty()) "Viewed updates" else "Viewed updates (${viewedStories.size})",
-                                expanded = viewedExpanded,
-                                onClick = { viewedExpanded = !viewedExpanded },
-                            )
-                        }
-                        if (viewedExpanded) {
-                            if (viewedStories.isEmpty()) {
-                                item(key = "viewed_empty") {
-                                    Text(
-                                        text = "Viewed 24-hour updates will appear here.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                                    )
+                        // Empty guidance when no mutual added friends have active stories
+                        if (otherStories.isEmpty()) {
+                            item(key = "mutual_empty_state") {
+                                val emptyMsg = when {
+                                    myAddedUids.isEmpty() ->
+                                        "No usernames added yet. Add a friend by @username above to see stories once they add you back."
+                                    mutualAddedUids.isEmpty() ->
+                                        "Waiting for mutual add. Stories appear only after a friend you added also adds your @username."
+                                    else ->
+                                        "No active 24-hour status updates from your mutual friends right now."
                                 }
-                            } else {
-                                items(viewedStories, key = { "seen_${it.id}" }) { story ->
-                                    val author = liveProfiles[story.authorId]
-                                    val authorQueue = otherGroupedByAuthor[story.authorId] ?: listOf(story)
-                                    val startIdx = authorQueue.indexOfFirst { it.id == story.id }.coerceAtLeast(0)
-                                    StatusListRow(
-                                        db = viewModel.repository.db,
-                                        story = story,
-                                        author = author,
-                                        isSeen = true,
-                                        isOwn = false,
-                                        onClick = {
-                                            viewingQueue = authorQueue
-                                            viewingStartIndex = startIdx
-                                            viewingSession += 1
-                                        },
-                                        onLongClick = { hideMenuStory = story },
-                                    )
+                                Text(
+                                    text = emptyMsg,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 19.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 24.dp, vertical = 18.dp)
+                                        .testTag("stories_mutual_empty_msg"),
+                                )
+                            }
+                        }
+
+                        // Viewed updates collapsible section
+                        if (viewedStories.isNotEmpty() || mutualAddedUids.isNotEmpty()) {
+                            item(key = "viewed_header") {
+                                SectionSubLabel(
+                                    title = if (viewedStories.isEmpty()) "Viewed updates" else "Viewed updates (${viewedStories.size})",
+                                    expanded = viewedExpanded,
+                                    onClick = { viewedExpanded = !viewedExpanded },
+                                )
+                            }
+                            if (viewedExpanded) {
+                                if (viewedStories.isEmpty()) {
+                                    item(key = "viewed_empty") {
+                                        Text(
+                                            text = "Viewed 24-hour updates will appear here.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                } else {
+                                    items(viewedStories, key = { "seen_${it.id}" }) { story ->
+                                        val author = liveProfiles[story.authorId]
+                                        val authorQueue = otherGroupedByAuthor[story.authorId] ?: listOf(story)
+                                        val startIdx = authorQueue.indexOfFirst { it.id == story.id }.coerceAtLeast(0)
+                                        StatusListRow(
+                                            db = viewModel.repository.db,
+                                            story = story,
+                                            author = author,
+                                            isSeen = true,
+                                            isOwn = false,
+                                            onClick = {
+                                                viewingQueue = authorQueue
+                                                viewingStartIndex = startIdx
+                                                viewingSession += 1
+                                            },
+                                            onLongClick = { hideMenuStory = story },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -706,21 +817,68 @@ fun StoriesScreen(
 
     // Status Privacy dialog (lock chip)
     if (showPrivacyDialog) {
+        val addedFriendUids = remember(myProfile?.storyContactUids, prefs.storyContactUids) {
+            (myProfile?.storyContactUids.orEmpty() + prefs.storyContactUids)
+                .filter { it.isNotBlank() && it != viewModel.currentUserId }
+                .distinct()
+        }
         AlertDialog(
             onDismissRequest = { showPrivacyDialog = false },
             title = { Text("Status Privacy") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "24-hour status updates are shared with signed-in NeonChat members and automatically expire after 24 hours.",
+                        "Stories are only visible between mutual @username connections (both users must add each other). All updates auto-expire after 24 hours.",
                         style = MaterialTheme.typography.bodyMedium,
                     )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
                     Text(
-                        "Hidden authors on this device: ${prefs.hiddenStoryAuthorIds.size}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        "Added usernames (${addedFriendUids.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
                     )
+                    if (addedFriendUids.isEmpty()) {
+                        Text(
+                            "No friends added yet. Use the @username box on the Updates screen to add friends.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        addedFriendUids.forEach { uid ->
+                            val p = liveProfiles[uid]
+                            val isMutual = viewModel.currentUserId in (p?.storyContactUids.orEmpty())
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = p?.username?.takeIf { it.isNotBlank() }?.let { "@$it" } ?: uid.take(10),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = if (isMutual) "Mutual — stories visible" else "Pending — waiting for add back",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isMutual) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(onClick = { viewModel.removeStoryFriend(uid) }) {
+                                    Text("Remove")
+                                }
+                            }
+                        }
+                    }
                     if (prefs.hiddenStoryAuthorIds.isNotEmpty()) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                        Text(
+                            "Hidden authors on this device: ${prefs.hiddenStoryAuthorIds.size}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         prefs.hiddenStoryAuthorIds.forEach { uid ->
                             val p = liveProfiles[uid]
                             Row(

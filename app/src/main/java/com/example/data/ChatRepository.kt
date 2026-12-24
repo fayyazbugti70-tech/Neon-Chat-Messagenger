@@ -548,6 +548,29 @@ class ChatRepository(
         }
     }
 
+    suspend fun updateStoryContactUids(storyContactUids: List<String>): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
+        val safeList = storyContactUids.map { it.trim() }.filter { it.isNotBlank() && it != uid }.distinct().take(200)
+        return try {
+            withTimeout(FIRESTORE_OP_TIMEOUT_MS) {
+                db.collection("users").document(uid).update(
+                    mapOf(
+                        "storyContactUids" to safeList,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: TimeoutCancellationException) {
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/$uid")
+            Result.failure(e)
+        }
+    }
+
     suspend fun saveDeviceToken(deviceId: String, fcmToken: String): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in."))
         val path = "users/$uid/devices/$deviceId"
@@ -2915,6 +2938,14 @@ class ChatRepository(
     suspend fun setUserBanned(targetUid: String, banned: Boolean, reason: String = ""): Result<Unit> {
         return try {
             requireUserId()
+            if (banned) {
+                val targetSnap = db.collection("users").document(targetUid).get().await()
+                if (isProtectedReportTarget(targetSnap.getString("email"), targetSnap.getString("role"))) {
+                    return Result.failure(
+                        IllegalStateException("This account is protected and cannot be banned.")
+                    )
+                }
+            }
             val cleanReason = if (banned) reason.trim().take(300) else ""
             db.collection("users").document(targetUid).update(
                 mapOf(
@@ -3006,6 +3037,18 @@ class ChatRepository(
             val cleanDetails = details.trim().take(1000).ifBlank { "Reported by user" }
             val cleanTarget = targetUid.trim().take(128)
 
+            // Double protection: never allow reports, counters, or auto-ban on protected moderator/admin accounts
+            if (cleanCategory.equals("REPORT", ignoreCase = true) && cleanTarget.isNotBlank()) {
+                val preCheckSnap = db.collection("users").document(cleanTarget).get().await()
+                val preEmail = preCheckSnap.getString("email").orEmpty()
+                val preRole = preCheckSnap.getString("role").orEmpty()
+                if (isProtectedReportTarget(preEmail, preRole)) {
+                    return Result.failure(
+                        IllegalStateException("This account is protected and cannot be reported or auto-banned.")
+                    )
+                }
+            }
+
             // Always record full moderation audit entry in admin_inbox
             db.collection("admin_inbox").document().set(
                 buildMap<String, Any> {
@@ -3032,6 +3075,12 @@ class ChatRepository(
                     val reporterSnap = tx.get(reporterDocRef)
                     val summarySnap = tx.get(reportSummaryRef)
                     val targetUserSnap = tx.get(targetUserRef)
+
+                    val txTargetEmail = targetUserSnap.getString("email").orEmpty()
+                    val txTargetRole = targetUserSnap.getString("role").orEmpty()
+                    if (isProtectedReportTarget(txTargetEmail, txTargetRole)) {
+                        return@runTransaction ReportSubmissionResult()
+                    }
 
                     if (reporterSnap.exists()) {
                         val existingCount = (summarySnap.getLong("uniqueReportCount") ?: 0L).toInt()
@@ -3074,9 +3123,7 @@ class ChatRepository(
                     }
                     val updatedReasons = (existingReasons + reasonSummary).takeLast(50)
                     val shouldBan = shouldAutoBanAccount(newUniqueCount, threshold)
-                    val targetEmail = targetUserSnap.getString("email").orEmpty()
-                    val targetRole = targetUserSnap.getString("role").orEmpty()
-                    val targetIsAdmin = isModeratorEmail(targetEmail) || targetRole == "ADMIN"
+                    val targetIsAdmin = isProtectedReportTarget(txTargetEmail, txTargetRole)
                     val targetAlreadyBanned = targetUserSnap.getBoolean("isBanned") == true
 
                     tx.set(
