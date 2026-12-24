@@ -707,7 +707,7 @@ private fun NeonChatMainShell(
                     .padding(bottom = if (showBottomBar && !useRail) 84.dp else 16.dp),
             )
 
-            // Full-width docked bottom navigation bar with soft cool-gray tint & lifted thumb-reach padding
+            // Full-width docked bottom navigation bar with strict 1-to-1 route mapping & touch barrier
             if (showBottomBar && !useRail) {
                 val barBg = Color(0xFFEFF2F6)
                 val barTopBorder = Color(0xFFDCE2E9)
@@ -715,6 +715,19 @@ private fun NeonChatMainShell(
                 val activeContentColor = Color(0xFFFFFFFF)
                 val inactiveIconColor = Color(0xFF1E293B)
                 val isCompactCount = tabs.size >= 5
+                val validRoutes = remember(tabs) { tabs.map { it.route }.toSet() }
+                val barInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+
+                val dispatchTabRoute: (String) -> Unit = { route ->
+                    when (route) {
+                        Routes.CHATS -> navigateToTab(Routes.CHATS)
+                        Routes.STORIES -> navigateToTab(Routes.STORIES)
+                        Routes.ADMIN -> if (Routes.ADMIN in validRoutes) navigateToTab(Routes.ADMIN)
+                        Routes.UPDATES -> navigateToTab(Routes.UPDATES)
+                        Routes.SETTINGS -> navigateToTab(Routes.SETTINGS)
+                        else -> navigateToTab(Routes.CHATS)
+                    }
+                }
 
                 Column(
                     modifier = Modifier
@@ -726,6 +739,13 @@ private fun NeonChatMainShell(
                             clip = false,
                         )
                         .background(barBg)
+                        // Consume all taps on the bar background/padding so they never bleed through
+                        // to buttons behind it (such as Log Out on Settings or Feedback/Report on Notices).
+                        .clickable(
+                            interactionSource = barInteraction,
+                            indication = null,
+                            onClick = {},
+                        )
                         .navigationBarsPadding(),
                 ) {
                     HorizontalDivider(
@@ -741,24 +761,40 @@ private fun NeonChatMainShell(
                                 top = 10.dp,
                                 bottom = 14.dp,
                             ),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         tabs.forEach { tab ->
-                            val isSelected = currentRoute == tab.route
-                            val showDot = tab.route == Routes.ADMIN && unresolvedAdminCount > 0
-                            PillNavItem(
-                                label = tab.label,
-                                icon = if (isSelected) tab.activeIcon else tab.inactiveIcon,
-                                selected = isSelected,
-                                activePillColor = activePillBg,
-                                activeContentColor = activeContentColor,
-                                inactiveIconColor = inactiveIconColor,
-                                showBadgeDot = showDot,
-                                compact = isCompactCount,
-                                onClick = { navigateToTab(tab.route) },
-                                tag = "nav_${tab.route}",
-                            )
+                            key(tab.route) {
+                                val isSelected = currentRoute == tab.route
+                                val showDot = tab.route == Routes.ADMIN && unresolvedAdminCount > 0
+                                val targetRoute = tab.route
+                                Box(
+                                    modifier = Modifier
+                                        .weight(
+                                            when {
+                                                isSelected && isCompactCount -> 1.85f
+                                                isSelected -> 1.65f
+                                                else -> 1f
+                                            },
+                                        )
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    PillNavItem(
+                                        label = tab.label,
+                                        icon = if (isSelected) tab.activeIcon else tab.inactiveIcon,
+                                        selected = isSelected,
+                                        activePillColor = activePillBg,
+                                        activeContentColor = activeContentColor,
+                                        inactiveIconColor = inactiveIconColor,
+                                        showBadgeDot = showDot,
+                                        compact = isCompactCount,
+                                        onClick = { dispatchTabRoute(targetRoute) },
+                                        tag = "nav_$targetRoute",
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -807,9 +843,9 @@ private fun PillNavItem(
             )
             .padding(
                 horizontal = when {
-                    selected && compact -> 12.dp
-                    selected -> 18.dp
-                    compact -> 8.dp
+                    selected && compact -> 10.dp
+                    selected -> 16.dp
+                    compact -> 6.dp
                     else -> 12.dp
                 },
             )

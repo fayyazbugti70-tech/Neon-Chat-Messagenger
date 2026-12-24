@@ -285,6 +285,8 @@ fun NeonChatHeaderWordmark(
         },
         fontSize = fontSize,
         letterSpacing = 0.2.sp,
+        maxLines = 1,
+        softWrap = false,
         modifier = modifier,
     )
 }

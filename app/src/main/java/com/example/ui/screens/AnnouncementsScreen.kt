@@ -81,7 +81,9 @@ fun AnnouncementsScreen(
                 onClick = { showFeedbackDialog = true },
                 containerColor = NeonCyan,
                 contentColor = Color.White,
-                modifier = Modifier.testTag("send_feedback_fab"),
+                modifier = Modifier
+                    .padding(bottom = 92.dp)
+                    .testTag("send_feedback_fab"),
             ) {
                 Icon(Icons.Filled.Feedback, contentDescription = "Send feedback to admin")
             }

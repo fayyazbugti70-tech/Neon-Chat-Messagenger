@@ -210,6 +210,7 @@ fun ChatsScreen(
     var showSelectionPopup by remember { mutableStateOf(false) }
     var showAddUsernamePopup by remember { mutableStateOf(false) }
     var usernameInput by remember { mutableStateOf("") }
+    var usernameMessageInput by remember { mutableStateOf("") }
     var isCheckingUsername by remember { mutableStateOf(false) }
     var popupStatusMsg by remember { mutableStateOf<String?>(null) }
     var popupStatusIsError by remember { mutableStateOf(false) }
@@ -310,7 +311,7 @@ fun ChatsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                    .padding(start = 12.dp, end = 4.dp, top = 14.dp, bottom = 14.dp),
             ) {
                 if (inSelectionMode) {
                     Row(
@@ -510,11 +511,12 @@ fun ChatsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Row(
+                            modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            NeonBubbleLogo(size = 46.dp)
-                            NeonChatHeaderWordmark(fontSize = 24.sp)
+                            NeonBubbleLogo(size = 38.dp)
+                            NeonChatHeaderWordmark(fontSize = 20.sp)
                         }
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -978,18 +980,25 @@ fun ChatsScreen(
             val submitAddUsername: () -> Unit = {
                 if (!isCheckingUsername) {
                     val cleanTarget = usernameInput.trim().removePrefix("@").replace(Regex("\\s+"), "")
+                    val messageToSend = usernameMessageInput.trim()
                     if (cleanTarget.isEmpty()) {
                         popupStatusIsError = true
                         popupStatusMsg = "Enter a valid username first."
                     } else {
                         isCheckingUsername = true
                         popupStatusIsError = false
-                        popupStatusMsg = "Adding @$cleanTarget…"
+                        popupStatusMsg = if (messageToSend.isNotEmpty()) {
+                            "Sending directly to @$cleanTarget…"
+                        } else {
+                            "Opening chat with @$cleanTarget…"
+                        }
                         viewModel.addChatByUsername(
                             rawUsername = cleanTarget,
+                            initialMessage = messageToSend,
                             onOpenChat = { chatId ->
                                 isCheckingUsername = false
                                 usernameInput = ""
+                                usernameMessageInput = ""
                                 popupStatusIsError = false
                                 popupStatusMsg = null
                                 showAddUsernamePopup = false
@@ -1059,7 +1068,7 @@ fun ChatsScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = "Add Username",
+                                    text = "Message Username",
                                     fontSize = 17.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (isDark) Color.White else Color(0xFF0F172A),
@@ -1156,12 +1165,52 @@ fun ChatsScreen(
                                         )
                                     } else {
                                         Text(
-                                            text = "Add",
+                                            text = if (usernameMessageInput.isNotBlank()) "Send" else "Open",
                                             fontSize = 14.sp,
                                             fontWeight = FontWeight.Bold,
                                         )
                                     }
                                 }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .border(1.dp, Color(0xFFCBD5E1), RoundedCornerShape(12.dp))
+                                    .background(if (isDark) Color(0xFF1E293B) else Color(0xFFF8FAFC))
+                                    .padding(horizontal = 12.dp),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (usernameMessageInput.isEmpty()) {
+                                    Text(
+                                        text = "Message (optional — delivers instantly)",
+                                        fontSize = 13.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = usernameMessageInput,
+                                    onValueChange = {
+                                        usernameMessageInput = it.take(1500)
+                                        popupStatusMsg = null
+                                    },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                    keyboardActions = KeyboardActions(onSend = { submitAddUsername() }),
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 14.sp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    ),
+                                    cursorBrush = SolidColor(Color(0xFF0284C7)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("add_username_message_input"),
+                                )
                             }
 
                             if (!popupStatusMsg.isNullOrBlank()) {

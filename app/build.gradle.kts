@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.neonchat.rxkzqm"
     minSdk = 24
     targetSdk = 37
-    versionCode = 27
-    versionName = "1.5.3"
+    versionCode = 29
+    versionName = "1.5.5"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

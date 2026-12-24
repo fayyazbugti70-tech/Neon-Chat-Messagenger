@@ -1123,10 +1123,12 @@ class NeonChatViewModel(
 
     fun addChatByUsername(
         rawUsername: String,
+        initialMessage: String = "",
         onOpenChat: (String) -> Unit,
         onResult: (isError: Boolean, message: String) -> Unit,
     ) {
         val clean = rawUsername.trim().removePrefix("@").replace(Regex("\\s+"), "").lowercase()
+        val messageText = initialMessage.trim().take(1500)
         if (clean.isEmpty()) {
             onResult(true, "Enter a valid username first.")
             return
@@ -1136,18 +1138,7 @@ class NeonChatViewModel(
             myProfile.username.trim().removePrefix("@").lowercase()
         }.orEmpty()
         if (selfUsername.isNotBlank() && clean == selfUsername) {
-            onResult(true, "Cannot add your own account")
-            return
-        }
-        val existingThreads = (chatsState.value as? UiState.Success)?.data.orEmpty()
-        val existingPartnerUids = existingThreads.filterNot { it.isGroup }.map { it.partnerUid(currentUserId) }.toSet()
-        val existingChatUsernames = existingPartnerUids.mapNotNull { uid ->
-            profileCache.get(uid)?.let { prof ->
-                prof.usernameLower.ifBlank { prof.username.trim().removePrefix("@").lowercase() }
-            }?.takeIf { it.isNotBlank() }
-        }.toSet()
-        if (clean in existingChatUsernames) {
-            onResult(true, "Already added in chat")
+            onResult(true, "Cannot message your own account")
             return
         }
         viewModelScope.launch {
@@ -1159,10 +1150,9 @@ class NeonChatViewModel(
                     .onSuccess { found ->
                         when {
                             found == null -> onResult(true, "Account not found")
-                            found.resolvedUid == currentUserId -> onResult(true, "Cannot add your own account")
-                            found.resolvedUid in existingPartnerUids -> onResult(true, "Already added in chat")
+                            found.resolvedUid == currentUserId -> onResult(true, "Cannot message your own account")
                             isBlockedBy(found.resolvedUid) -> onResult(true, "You have been blocked")
-                            found.resolvedUid in iBlockedUids.value -> onResult(true, "Blocked: cannot add a blocked account")
+                            found.resolvedUid in iBlockedUids.value -> onResult(true, "Blocked: cannot message a blocked account")
                             else -> {
                                 val partnerUid = found.resolvedUid
                                 profileCache.put(found)
@@ -1174,15 +1164,49 @@ class NeonChatViewModel(
                                             thread,
                                             chatPrefsState.value.deletedChatCutoffsMs[thread.id] ?: 0L,
                                         )
-                                        _pendingCreatedChats.value = _pendingCreatedChats.value + (thread.id to cleanThread)
+                                        var deliveredThread = cleanThread
+                                        if (messageText.isNotBlank()) {
+                                            val tempId = "tmp_${UUID.randomUUID().toString().take(12)}"
+                                            val liveSenderName = (myProfileState.value as? UiState.Success)?.data?.displayName?.ifBlank { initialDisplayName }
+                                                ?: initialDisplayName
+                                            val sendRes = repository.sendMessage(
+                                                chatId = thread.id,
+                                                participantIds = thread.participantIds,
+                                                text = messageText,
+                                                clientTempId = tempId,
+                                                senderName = liveSenderName,
+                                                isGroup = false,
+                                                disappearingSeconds = thread.disappearingSeconds,
+                                            )
+                                            if (sendRes.isFailure) {
+                                                val sendErr = sendRes.exceptionOrNull()
+                                                    ?: IllegalStateException("Could not deliver message right now. Please try again.")
+                                                onResult(true, extractFirestoreMessage(sendErr, "Could not deliver message right now. Please try again."))
+                                                return@onSuccess
+                                            }
+                                            deliveredThread = cleanThread.copy(
+                                                lastMessageText = messageText.take(200),
+                                                lastMessageSenderId = currentUserId,
+                                                lastMessageStatus = "sent",
+                                                lastMessageAt = com.google.firebase.Timestamp.now(),
+                                                updatedAt = com.google.firebase.Timestamp.now(),
+                                                unreadBy = partnerUid,
+                                            )
+                                        }
+                                        _pendingCreatedChats.value = _pendingCreatedChats.value + (thread.id to deliveredThread)
                                         _activeChatId.value = thread.id
-                                        recordStoryContactUid(partnerUid)
+                                        if (messageText.isBlank()) {
+                                            recordStoryContactUid(partnerUid)
+                                        }
                                         launch { profileCache.refreshUser(partnerUid) }
-                                        onResult(false, "Account verified — chat added!")
+                                        onResult(
+                                            false,
+                                            if (messageText.isNotBlank()) "Message delivered to @$clean!" else "Chat ready with @$clean!",
+                                        )
                                         onOpenChat(thread.id)
                                     }
                                     .onFailure { err ->
-                                        onResult(true, extractFirestoreMessage(err, "Could not add chat right now. Please try again."))
+                                        onResult(true, extractFirestoreMessage(err, "Could not open chat right now. Please try again."))
                                     }
                             }
                         }
@@ -1193,7 +1217,7 @@ class NeonChatViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                onResult(true, extractFirestoreMessage(e, "Could not add chat right now."))
+                onResult(true, extractFirestoreMessage(e, "Could not send message right now."))
             }
         }
     }

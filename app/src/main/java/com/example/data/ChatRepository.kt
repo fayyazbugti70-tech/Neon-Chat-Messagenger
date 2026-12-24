@@ -1411,7 +1411,18 @@ class ChatRepository(
                 put("status", "sent")
                 put("createdAt", FieldValue.serverTimestamp())
             }
-            msgRef.set(msgPayload).await()
+            try {
+                msgRef.set(msgPayload).await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val fsCode = (e as? FirebaseFirestoreException)?.code
+                val canEnsureParent = !effectiveIsGroup && partnerUid.isNotBlank() &&
+                    (fsCode == FirebaseFirestoreException.Code.PERMISSION_DENIED || fsCode == FirebaseFirestoreException.Code.NOT_FOUND)
+                if (!canEnsureParent || isBlockedBetween(uid, partnerUid)) throw e
+                getOrCreateChat(partnerUid).getOrElse { throw e }
+                msgRef.set(msgPayload).await()
+            }
 
             val preview = when {
                 viewOnce && compressedImage != null -> "① 1-Seen Photo"
@@ -1434,7 +1445,20 @@ class ChatRepository(
                 put("unreadCount", FieldValue.increment(1))
                 put("updatedAt", FieldValue.serverTimestamp())
             }
-            db.collection("chats").document(chatId).update(threadUpdates).await()
+            val chatRef = db.collection("chats").document(chatId)
+            try {
+                chatRef.update(threadUpdates).await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val fsCode = (e as? FirebaseFirestoreException)?.code
+                if (!effectiveIsGroup && partnerUid.isNotBlank() && fsCode == FirebaseFirestoreException.Code.NOT_FOUND) {
+                    getOrCreateChat(partnerUid).getOrElse { throw e }
+                    chatRef.update(threadUpdates).await()
+                } else {
+                    throw e
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

@@ -1,13 +1,13 @@
 {
   "appName": "Neon Chat",
   "packageName": "com.aistudio.neonchat.rxkzqm",
-  "version": "1.5.3",
-  "versionCode": 27,
-  "tag": "v1.5.3",
+  "version": "1.5.5",
+  "versionCode": 29,
+  "tag": "v1.5.5",
   "apkFile": "neon-chat-latest.apk",
   "apkPath": "download/neon-chat-latest.apk",
-  "apkSizeBytes": 32454836,
-  "sha256": "69c9a2f38651e2787c924c93edd137b2acb96f366b66afd943499bd6067fc303",
-  "updatedAt": "2026-12-24T11:58:15Z",
+  "apkSizeBytes": 32471220,
+  "sha256": "cc9f9c759c0253f327562b26cd7aff768af07874bbe710c56939bab1b9c871d5",
+  "updatedAt": "2026-12-24T13:14:14Z",
   "trigger": "feature-release"
 }
