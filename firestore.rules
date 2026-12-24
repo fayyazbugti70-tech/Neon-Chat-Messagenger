@@ -146,8 +146,8 @@ service cloud.firestore {
              (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 600)) &&
              (!('mediaDocPath' in data) || (data.mediaDocPath is string && data.mediaDocPath.size() <= 200)) &&
              (!('mediaVersion' in data) || (data.mediaVersion is int && data.mediaVersion >= 0)) &&
-             (!('messageType' in data) || data.messageType in ['TEXT', 'IMAGE', 'VOICE']) &&
-             (!('audioDurationSec' in data) || (data.audioDurationSec is int && data.audioDurationSec >= 0 && data.audioDurationSec <= 120)) &&
+             (!('messageType' in data) || data.messageType in ['TEXT', 'IMAGE', 'VOICE', 'VIDEO', 'AUDIO']) &&
+             (!('audioDurationSec' in data) || (data.audioDurationSec is int && data.audioDurationSec >= 0 && data.audioDurationSec <= 3600)) &&
              (!('viewOnce' in data) || data.viewOnce is bool) &&
              (!('openedByReceiver' in data) || data.openedByReceiver is bool) &&
              (!('openedAt' in data) || isValidTimestamp(data.openedAt)) &&

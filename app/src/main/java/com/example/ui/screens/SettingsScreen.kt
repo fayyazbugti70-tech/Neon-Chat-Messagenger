@@ -635,8 +635,27 @@ fun SettingsScreen(
     if (showAboutDialog) {
         AlertDialog(
             onDismissRequest = { showAboutDialog = false },
-            title = { Text("About NeonChat") },
-            text = { Text("NeonChat v${diagnostics.appVersion} (${diagnostics.packageName})\nReal-time messaging, live profiles & 24h stories — Fly Higher Together.") },
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Created by Bugti",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = if (darkThemeEnabled) Color.White else Color.Black,
+                        modifier = Modifier.testTag("about_created_by_top"),
+                    )
+                    Text("About NeonChat")
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("NeonChat v${diagnostics.appVersion} (${diagnostics.packageName})\nReal-time messaging, live profiles & 24h stories — Fly Higher Together.")
+                    Text(
+                        text = "This app is created by Bugti.",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = if (darkThemeEnabled) Color.White else Color.Black,
+                    )
+                }
+            },
             confirmButton = { TextButton(onClick = { showAboutDialog = false }) { Text("Close") } },
         )
     }

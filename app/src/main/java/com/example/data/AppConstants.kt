@@ -39,6 +39,7 @@ fun stripModeratorEmail(reason: String): String {
 const val MAX_MEDIA_RAW_BYTES = 220 * 1024 // Per-doc chunk size (<= ~294 KB Base64, safely under 1 MiB)
 const val MAX_MEDIA_BASE64_LEN = 350_000
 const val MAX_STORY_VIDEO_BYTES = 20 * 1024 * 1024 // 20 MB max video size via chunked upload
+const val MAX_CHAT_AUDIO_BYTES = 10 * 1024 * 1024 // 10 MB max audio file size via chunked upload
 const val CHUNKED_MEDIA_MARKER = "_chunked_"
 const val STORY_DURATION_MS = 24L * 60L * 60L * 1000L
 

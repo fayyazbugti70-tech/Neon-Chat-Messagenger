@@ -61,6 +61,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
@@ -69,9 +70,11 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EmojiEmotions
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -127,6 +130,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ChatMediaHelper
 import com.example.data.ChatMessage
 import com.example.data.ConnectionState
 import com.example.data.UiState
@@ -136,7 +140,9 @@ import com.example.data.VoiceRecorderHelper
 import com.example.data.isUserBlockedBy
 import com.example.ui.NeonChatViewModel
 import com.example.ui.components.BlueTickBadge
+import com.example.ui.components.ChatVideoThumbnail
 import com.example.ui.components.DoodleWallpaperBackground
+import com.example.ui.components.FullScreenMediaViewerDialog
 import com.example.ui.components.LiveUserAvatar
 import com.example.ui.components.NeonIcons
 import com.example.ui.components.OfflineStatusStrip
@@ -196,6 +202,10 @@ fun ChatRoomScreen(
     var draft by remember(chatId) { mutableStateOf(prefs.drafts[chatId].orEmpty()) }
     var showEmojiStrip by remember { mutableStateOf(false) }
     var pendingPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingMediaKind by remember { mutableStateOf("IMAGE") }
+    var pendingMediaName by remember { mutableStateOf("") }
+    var showMediaPickerMenu by remember { mutableStateOf(false) }
+    var fullscreenMediaMsg by remember { mutableStateOf<ChatMessage?>(null) }
     var selectedMessageKeys by remember(chatId) { mutableStateOf<Set<String>>(emptySet()) }
     var showSelectionMenu by remember { mutableStateOf(false) }
     var replyingToMessage by remember(chatId) { mutableStateOf<ChatMessage?>(null) }
@@ -227,7 +237,9 @@ fun ChatRoomScreen(
     }
 
     BackHandler {
-        if (activeViewOnceMsg != null) {
+        if (fullscreenMediaMsg != null) {
+            fullscreenMediaMsg = null
+        } else if (activeViewOnceMsg != null) {
             val target = activeViewOnceMsg
             VoicePlayerHelper.stop()
             activeViewOnceMsg = null
@@ -291,9 +303,30 @@ fun ChatRoomScreen(
         if (granted) startVoiceRecording()
     }
 
-    val photoPicker = rememberLauncherForActivityResult(
+    val handlePickedMedia: (Uri?) -> Unit = { uri ->
+        if (uri != null) {
+            val mime = runCatching { context.contentResolver.getType(uri).orEmpty() }.getOrDefault("")
+            pendingMediaKind = when {
+                mime.startsWith("video/") -> "VIDEO"
+                mime.startsWith("audio/") -> "AUDIO"
+                else -> "IMAGE"
+            }
+            pendingMediaName = if (pendingMediaKind == "AUDIO") {
+                ChatMediaHelper.queryDisplayName(context, uri, "Audio file")
+            } else {
+                ""
+            }
+            pendingPhotoUri = uri
+        }
+    }
+
+    val mediaGalleryPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri -> if (uri != null) pendingPhotoUri = uri }
+    ) { uri -> handlePickedMedia(uri) }
+
+    val openDocumentMediaPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri -> handlePickedMedia(uri) }
 
     val currentChat = (chatsState as? UiState.Success)?.data?.firstOrNull { it.id == chatId }
     val isGroup = currentChat?.isGroup == true
@@ -920,6 +953,8 @@ fun ChatRoomScreen(
                                             text = when {
                                                 replyTarget.viewOnce -> "① 1-Seen message"
                                                 replyTarget.messageType == "IMAGE" && replyTarget.text.isBlank() -> "Photo"
+                                                replyTarget.messageType == "VIDEO" && replyTarget.text.isBlank() -> "🎥 Video"
+                                                replyTarget.messageType == "AUDIO" -> "🎵 ${replyTarget.text}"
                                                 replyTarget.messageType == "VOICE" && replyTarget.text.isBlank() -> "Voice message"
                                                 else -> replyTarget.text
                                             },
@@ -1062,23 +1097,66 @@ fun ChatRoomScreen(
                                     inactiveTint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
 
-                                IconButton(
-                                    onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                                    enabled = currentChat != null && uploadProgress == null,
-                                    modifier = Modifier.testTag("chat_attach_photo_button"),
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.PhotoCamera,
-                                        contentDescription = "Attach photo",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                Box {
+                                    IconButton(
+                                        onClick = { showMediaPickerMenu = true },
+                                        enabled = currentChat != null && uploadProgress == null,
+                                        modifier = Modifier.testTag("chat_attach_photo_button"),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.PhotoCamera,
+                                            contentDescription = "Attach photo, video, or audio",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = showMediaPickerMenu,
+                                        onDismissRequest = { showMediaPickerMenu = false },
+                                        shape = RoundedCornerShape(16.dp),
+                                        containerColor = MaterialTheme.colorScheme.surface,
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Photo / Video") },
+                                            leadingIcon = { Icon(Icons.Filled.Videocam, contentDescription = null, tint = WhatsAppGreen) },
+                                            modifier = Modifier.testTag("chat_pick_photo_video"),
+                                            onClick = {
+                                                showMediaPickerMenu = false
+                                                mediaGalleryPicker.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                                )
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Audio / Song") },
+                                            leadingIcon = { Icon(Icons.Filled.MusicNote, contentDescription = null, tint = SkyBlue) },
+                                            modifier = Modifier.testTag("chat_pick_audio"),
+                                            onClick = {
+                                                showMediaPickerMenu = false
+                                                runCatching { openDocumentMediaPicker.launch(arrayOf("audio/*")) }
+                                                    .onFailure { viewModel.showToast("Could not open audio picker.") }
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("All Media Files") },
+                                            leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
+                                            modifier = Modifier.testTag("chat_pick_all_media"),
+                                            onClick = {
+                                                showMediaPickerMenu = false
+                                                runCatching {
+                                                    openDocumentMediaPicker.launch(arrayOf("image/*", "video/*", "audio/*"))
+                                                }.onFailure {
+                                                    viewModel.showToast("Could not open file manager.")
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
 
                         Spacer(modifier = Modifier.width(8.dp))
 
-                        if (draft.isNotBlank()) {
+                        if (draft.isNotBlank() || pendingPhotoUri != null) {
                             Surface(
                                 shape = CircleShape,
                                 color = WhatsAppGreen,
@@ -1089,6 +1167,8 @@ fun ChatRoomScreen(
                                     .clickable(enabled = currentChat != null) {
                                         val chat = currentChat ?: return@clickable
                                         val t = draft
+                                        val selectedUri = pendingPhotoUri
+                                        val mediaKind = pendingMediaKind
                                         val isOnce = oneSeenEnabled
                                         val replyTarget = replyingToMessage
                                         val replySender = replyTarget?.let {
@@ -1100,17 +1180,31 @@ fun ChatRoomScreen(
                                             }
                                         }.orEmpty()
                                         draft = ""
+                                        pendingPhotoUri = null
+                                        pendingMediaKind = "IMAGE"
+                                        pendingMediaName = ""
                                         oneSeenEnabled = false
                                         showEmojiStrip = false
                                         replyingToMessage = null
                                         viewModel.chatPrefs.saveDraft(chatId, "")
-                                        viewModel.sendMessage(
-                                            chat = chat,
-                                            text = t,
-                                            viewOnce = isOnce,
-                                            replyTo = replyTarget,
-                                            replyToSenderName = replySender,
-                                        )
+                                        if (selectedUri != null) {
+                                            viewModel.sendMediaFromUri(
+                                                chat = chat,
+                                                uri = selectedUri,
+                                                caption = t,
+                                                viewOnce = isOnce && mediaKind != "AUDIO",
+                                                replyTo = replyTarget,
+                                                replyToSenderName = replySender,
+                                            )
+                                        } else if (t.isNotBlank()) {
+                                            viewModel.sendMessage(
+                                                chat = chat,
+                                                text = t,
+                                                viewOnce = isOnce,
+                                                replyTo = replyTarget,
+                                                replyToSenderName = replySender,
+                                            )
+                                        }
                                     }
                                     .testTag("chat_send_button"),
                             ) {
@@ -1181,6 +1275,8 @@ fun ChatRoomScreen(
                                     pinnedMsg.viewOnce -> "① 1-Seen message"
                                     pinnedMsg.text.isNotBlank() -> pinnedMsg.text
                                     pinnedMsg.messageType == "VOICE" -> "Voice message"
+                                    pinnedMsg.messageType == "VIDEO" -> "🎥 Video"
+                                    pinnedMsg.messageType == "AUDIO" -> "🎵 Audio"
                                     else -> "Photo"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
@@ -1372,10 +1468,33 @@ fun ChatRoomScreen(
                                                 toggleSelect()
                                             } else if (msg.mediaDocPath.isNotBlank()) {
                                                 scope.launch {
-                                                    VoicePlayerHelper.togglePlay(context, viewModel.repository.db, msg.mediaDocPath) {
-                                                        playingMsgId = null
-                                                    }.onSuccess { playing -> playingMsgId = if (playing) msg.id else null }
+                                                    val res = if (msg.messageType == "AUDIO") {
+                                                        VoicePlayerHelper.togglePlayAudioFile(
+                                                            context = context,
+                                                            db = viewModel.repository.db,
+                                                            mediaDocPath = msg.mediaDocPath,
+                                                            mediaVersion = msg.mediaVersion,
+                                                            updatedAtMillis = msg.createdAt?.toDate()?.time ?: 0L,
+                                                        ) {
+                                                            playingMsgId = null
+                                                        }
+                                                    } else {
+                                                        VoicePlayerHelper.togglePlay(context, viewModel.repository.db, msg.mediaDocPath) {
+                                                            playingMsgId = null
+                                                        }
+                                                    }
+                                                    res.onSuccess { playing -> playingMsgId = if (playing) msg.id else null }
+                                                        .onFailure { err -> viewModel.showToast(err.message ?: "Could not play audio.") }
                                                 }
+                                            }
+                                        },
+                                        onOpenMedia = {
+                                            if (inSelectionMode) {
+                                                toggleSelect()
+                                            } else if (!msg.deleted && !msg.viewOnce) {
+                                                VoicePlayerHelper.stop()
+                                                playingMsgId = null
+                                                fullscreenMediaMsg = msg
                                             }
                                         },
                                         onOpenViewOnce = {
@@ -1422,11 +1541,15 @@ fun ChatRoomScreen(
             pendingPhotoUri?.let { uri ->
                 SendPhotoConfirmChip(
                     photoUri = uri,
+                    mediaKind = pendingMediaKind,
+                    fileName = pendingMediaName,
                     viewOnce = oneSeenEnabled,
                     onToggleViewOnce = { oneSeenEnabled = !oneSeenEnabled },
                     onConfirmSend = {
                         val chat = currentChat
+                        val mediaKind = pendingMediaKind
                         val isOnce = oneSeenEnabled
+                        val captionText = draft
                         val replyTarget = replyingToMessage
                         val replySender = replyTarget?.let {
                             if (it.senderId == viewModel.currentUserId) {
@@ -1437,25 +1560,50 @@ fun ChatRoomScreen(
                             }
                         }.orEmpty()
                         pendingPhotoUri = null
+                        pendingMediaKind = "IMAGE"
+                        pendingMediaName = ""
                         replyingToMessage = null
+                        draft = ""
+                        oneSeenEnabled = false
+                        showEmojiStrip = false
+                        viewModel.chatPrefs.saveDraft(chatId, "")
                         if (chat != null) {
-                            viewModel.sendMessage(
+                            viewModel.sendMediaFromUri(
                                 chat = chat,
-                                text = draft,
-                                imageUri = uri,
-                                viewOnce = isOnce,
+                                uri = uri,
+                                caption = captionText,
+                                viewOnce = isOnce && mediaKind != "AUDIO",
                                 replyTo = replyTarget,
                                 replyToSenderName = replySender,
                             )
-                            draft = ""
-                            oneSeenEnabled = false
                         }
                     },
-                    onDismiss = { pendingPhotoUri = null },
+                    onDismiss = {
+                        pendingPhotoUri = null
+                        pendingMediaKind = "IMAGE"
+                        pendingMediaName = ""
+                    },
                     modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
                 )
             }
         }
+    }
+
+    // Full-screen Photo & Video Media Viewer (pinch zoom, double-tap zoom, swipe-down dismiss, Download)
+    fullscreenMediaMsg?.let { mediaMsg ->
+        val senderLabel = if (mediaMsg.senderId == viewModel.currentUserId) {
+            "You"
+        } else {
+            liveProfiles[mediaMsg.senderId]?.displayName?.ifBlank { "@${liveProfiles[mediaMsg.senderId]?.username}" }
+                ?: mediaMsg.senderName.ifBlank { partnerName }
+        }
+        FullScreenMediaViewerDialog(
+            db = viewModel.repository.db,
+            message = mediaMsg,
+            senderName = senderLabel,
+            onDismiss = { fullscreenMediaMsg = null },
+            onToast = { viewModel.showToast(it) },
+        )
     }
 
     // Full-screen View-Once (1-Seen) Modal — locks forever on close
@@ -1967,6 +2115,27 @@ private fun ViewOnceViewerModal(
                             }
                         }
                     }
+                    "VIDEO" -> {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = Color(0xFF151C28),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 240.dp, max = 420.dp)
+                                    .clip(RoundedCornerShape(18.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                com.example.ui.components.ChatFullscreenVideoPlayer(
+                                    db = db,
+                                    message = message,
+                                    showControls = true,
+                                )
+                            }
+                        }
+                    }
                     "IMAGE" -> {
                         Surface(
                             shape = RoundedCornerShape(18.dp),
@@ -2055,6 +2224,7 @@ private fun ChatRoomBubble(
     isPlayingVoice: Boolean,
     translatingStatus: String? = null,
     onTogglePlayVoice: () -> Unit,
+    onOpenMedia: () -> Unit = {},
     onOpenViewOnce: () -> Unit,
     onTranslateInline: (String) -> Unit,
     onTap: () -> Unit,
@@ -2227,12 +2397,81 @@ private fun ChatRoomBubble(
                                 },
                                 onTogglePlay = onTogglePlayVoice,
                             )
+                        } else if (message.messageType == "VIDEO") {
+                            ChatVideoThumbnail(
+                                db = db,
+                                message = message,
+                                onTap = onOpenMedia,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 160.dp, max = 250.dp)
+                                    .clip(RoundedCornerShape(10.dp)),
+                            )
+                            if (message.text.isNotBlank()) {
+                                Spacer(Modifier.height(5.dp))
+                                Text(message.text, style = MaterialTheme.typography.bodyLarge, color = contentColor)
+                            }
+                        } else if (message.messageType == "AUDIO") {
+                            val durLabel = if (message.audioDurationSec > 0L) {
+                                "%d:%02d".format(message.audioDurationSec / 60, message.audioDurationSec % 60)
+                            } else "Audio"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isDark) Color.Black.copy(alpha = 0.22f) else Color(0xFF0F172A).copy(alpha = 0.05f)
+                                    )
+                                    .clickable(onClick = onTogglePlayVoice)
+                                    .padding(horizontal = 8.dp, vertical = 8.dp)
+                                    .testTag("chat_audio_bubble_${message.id}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(WhatsAppGreen),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPlayingVoice) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                        contentDescription = if (isPlayingVoice) "Pause audio" else "Play audio",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "🎵 ${message.text.ifBlank { "Audio file" }}",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = contentColor,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = if (isPlayingVoice) "Playing • $durLabel" else durLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = contentColor.copy(alpha = 0.68f),
+                                    )
+                                }
+                            }
                         } else {
                             val localBytes = message.localPendingMediaBytes
                             if (localBytes != null && message.mediaDocPath.isBlank() && message.imageUrl.isBlank()) {
                                 val bmp = remember(localBytes) { BitmapFactory.decodeByteArray(localBytes, 0, localBytes.size) }
                                 if (bmp != null) {
-                                    Image(bitmap = bmp.asImageBitmap(), contentDescription = "Pending photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 230.dp).clip(RoundedCornerShape(10.dp)))
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "Pending photo",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 120.dp, max = 230.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable(onClick = onOpenMedia),
+                                    )
                                     Spacer(Modifier.height(5.dp))
                                 }
                             } else if (message.imageUrl.isNotBlank() || message.mediaDocPath.isNotBlank()) {
@@ -2243,7 +2482,12 @@ private fun ChatRoomBubble(
                                     mediaVersion = message.mediaVersion,
                                     updatedAtMillis = message.createdAt?.toDate()?.time ?: 0L,
                                     contentDescription = "Chat image",
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 240.dp).clip(RoundedCornerShape(10.dp)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 120.dp, max = 240.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(onClick = onOpenMedia)
+                                        .testTag("chat_image_bubble_${message.id}"),
                                 )
                                 Spacer(Modifier.height(5.dp))
                             }
@@ -2357,7 +2601,8 @@ private fun computeSecuritySafetyCode(uid1: String, uid2: String): String {
 }
 
 private fun resolveViewOnceType(message: ChatMessage): String = when {
-    message.messageType == "VOICE" || message.audioDurationSec > 0L -> "VOICE"
+    message.messageType == "VIDEO" -> "VIDEO"
+    message.messageType == "VOICE" || (message.messageType != "AUDIO" && message.audioDurationSec > 0L) -> "VOICE"
     message.messageType == "IMAGE" || message.imageUrl.isNotBlank() || message.mediaDocPath.isNotBlank() || message.localPendingMediaBytes != null -> "IMAGE"
     else -> "TEXT"
 }

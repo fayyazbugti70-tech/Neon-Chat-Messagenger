@@ -1634,6 +1634,284 @@ class ChatRepository(
         }
     }
 
+    suspend fun sendVideoMessage(
+        chatId: String,
+        participantIds: List<String>,
+        clientTempId: String,
+        senderName: String,
+        caption: String,
+        video: PreparedVideoResult,
+        durationSec: Int,
+        viewOnce: Boolean = false,
+        replyToId: String = "",
+        replyToText: String = "",
+        replyToSenderName: String = "",
+        isGroup: Boolean = false,
+        disappearingSeconds: Long = 0L,
+        onProgress: (String) -> Unit = {},
+        onMediaPathReady: (String) -> Unit = {},
+    ): Result<Unit> {
+        var path = "chats/$chatId/media"
+        return try {
+            val uid = requireUserId()
+            val effectiveIsGroup = isGroup || participantIds.size > 2
+            val partnerUid = if (effectiveIsGroup) "" else participantIds.firstOrNull { it != uid }.orEmpty()
+            if (!effectiveIsGroup && partnerUid.isNotBlank() && isBlockedBy(uid, partnerUid)) {
+                return Result.failure(IllegalStateException("You have been blocked"))
+            }
+            if (!effectiveIsGroup && partnerUid.isNotBlank() && isBlockedBetween(uid, partnerUid)) {
+                return Result.failure(IllegalStateException("Blocked: message, photo, video, or audio cannot go through"))
+            }
+
+            val cloudUrl = ImageCompressor.uploadVideoToCloudinaryIfConfigured(video).getOrNull()
+            var imageUrl = ""
+            var mediaDocPath = ""
+            if (!cloudUrl.isNullOrBlank()) {
+                imageUrl = cloudUrl
+            } else {
+                val chunks = video.chunks
+                require(chunks.isNotEmpty()) { "Selected video file is empty." }
+                val safeId = clientTempId.replace(Regex("[^a-zA-Z0-9_-]"), "").take(48)
+                val basePath = "chats/$chatId/media/vid_$safeId"
+                path = basePath
+                if (chunks.size == 1) {
+                    onProgress("Uploading video…")
+                    val only = chunks.first()
+                    mediaDocPath = basePath
+                    db.document(mediaDocPath).set(
+                        mapOf(
+                            "ownerId" to uid,
+                            "mimeType" to video.mimeType,
+                            "base64Data" to only.base64,
+                            "byteSize" to only.rawByteSize.toLong(),
+                            "mediaVersion" to 1L,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    ).await()
+                } else {
+                    val total = chunks.size
+                    var completed = 0
+                    onProgress("Uploading video… 0/$total")
+                    for (batch in chunks.withIndex().toList().chunked(4)) {
+                        coroutineScope {
+                            batch.map { (idx, chunk) ->
+                                async {
+                                    db.document("${basePath}_$idx").set(
+                                        mapOf(
+                                            "ownerId" to uid,
+                                            "mimeType" to video.mimeType,
+                                            "base64Data" to chunk.base64,
+                                            "byteSize" to chunk.rawByteSize.toLong(),
+                                            "mediaVersion" to 1L,
+                                            "updatedAt" to FieldValue.serverTimestamp(),
+                                        )
+                                    ).await()
+                                }
+                            }.awaitAll()
+                        }
+                        completed += batch.size
+                        onProgress("Uploading video… $completed/$total")
+                    }
+                    mediaDocPath = "${basePath}${CHUNKED_MEDIA_MARKER}$total"
+                }
+                onMediaPathReady(mediaDocPath)
+            }
+
+            val msgDocId = "msg_${clientTempId.replace(Regex("[^a-zA-Z0-9_-]"), "")}".take(64)
+            val msgRef = db.collection("chats").document(chatId).collection("messages").document(msgDocId)
+            path = msgRef.path
+            val expiresAtTs = if (disappearingSeconds > 0L) {
+                Timestamp(Date(System.currentTimeMillis() + disappearingSeconds * 1000L))
+            } else {
+                null
+            }
+            val cleanCaption = caption.trim().take(1500)
+            val payload = buildMap<String, Any> {
+                put("chatId", chatId)
+                put("senderId", uid)
+                if (senderName.isNotBlank()) put("senderName", senderName.trim().take(60))
+                put("participantIds", participantIds)
+                put("text", cleanCaption)
+                if (imageUrl.isNotEmpty()) put("imageUrl", imageUrl)
+                if (mediaDocPath.isNotEmpty()) put("mediaDocPath", mediaDocPath)
+                put("mediaVersion", 1L)
+                put("messageType", "VIDEO")
+                if (durationSec > 0) put("audioDurationSec", durationSec.coerceIn(0, 3600).toLong())
+                if (viewOnce) {
+                    put("viewOnce", true)
+                    put("openedByReceiver", false)
+                }
+                if (replyToId.isNotBlank()) put("replyToId", replyToId.take(128))
+                if (replyToText.isNotBlank()) put("replyToText", replyToText.take(300))
+                if (replyToSenderName.isNotBlank()) put("replyToSenderName", replyToSenderName.take(60))
+                if (expiresAtTs != null) put("expiresAt", expiresAtTs)
+                put("clientTempId", clientTempId)
+                put("status", "sent")
+                put("createdAt", FieldValue.serverTimestamp())
+            }
+            msgRef.set(payload).await()
+
+            val preview = when {
+                viewOnce -> "① 1-Seen Video"
+                cleanCaption.isNotBlank() -> "🎥 $cleanCaption".take(200)
+                else -> "🎥 Video"
+            }
+            path = "chats/$chatId"
+            val threadUpdates = buildMap<String, Any> {
+                put("lastMessageText", preview)
+                put("lastMessageSenderId", uid)
+                put("lastMessageStatus", "sent")
+                put("lastMessageAt", FieldValue.serverTimestamp())
+                put("typingUid", "")
+                if (effectiveIsGroup) {
+                    put("unreadBy", "")
+                    put("unreadUids", participantIds.filter { it != uid }.take(50))
+                } else {
+                    put("unreadBy", partnerUid)
+                }
+                put("unreadCount", FieldValue.increment(1))
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            db.collection("chats").document(chatId).update(threadUpdates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendAudioMessage(
+        chatId: String,
+        participantIds: List<String>,
+        clientTempId: String,
+        senderName: String,
+        audio: PreparedAudioFile,
+        replyToId: String = "",
+        replyToText: String = "",
+        replyToSenderName: String = "",
+        isGroup: Boolean = false,
+        disappearingSeconds: Long = 0L,
+        onProgress: (String) -> Unit = {},
+        onMediaPathReady: (String) -> Unit = {},
+    ): Result<Unit> {
+        var path = "chats/$chatId/media"
+        return try {
+            val uid = requireUserId()
+            val effectiveIsGroup = isGroup || participantIds.size > 2
+            val partnerUid = if (effectiveIsGroup) "" else participantIds.firstOrNull { it != uid }.orEmpty()
+            if (!effectiveIsGroup && partnerUid.isNotBlank() && isBlockedBy(uid, partnerUid)) {
+                return Result.failure(IllegalStateException("You have been blocked"))
+            }
+            if (!effectiveIsGroup && partnerUid.isNotBlank() && isBlockedBetween(uid, partnerUid)) {
+                return Result.failure(IllegalStateException("Blocked: message, photo, video, or audio cannot go through"))
+            }
+
+            val chunks = audio.chunks
+            require(chunks.isNotEmpty()) { "Selected audio file is empty." }
+            val safeId = clientTempId.replace(Regex("[^a-zA-Z0-9_-]"), "").take(48)
+            val basePath = "chats/$chatId/media/audf_$safeId"
+            path = basePath
+            val mediaDocPath: String
+            if (chunks.size == 1) {
+                onProgress("Uploading audio…")
+                val only = chunks.first()
+                mediaDocPath = basePath
+                db.document(mediaDocPath).set(
+                    mapOf(
+                        "ownerId" to uid,
+                        "mimeType" to audio.mimeType,
+                        "base64Data" to only.base64,
+                        "byteSize" to only.rawByteSize.toLong(),
+                        "mediaVersion" to 1L,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            } else {
+                val total = chunks.size
+                var completed = 0
+                onProgress("Uploading audio… 0/$total")
+                for (batch in chunks.withIndex().toList().chunked(4)) {
+                    coroutineScope {
+                        batch.map { (idx, chunk) ->
+                            async {
+                                db.document("${basePath}_$idx").set(
+                                    mapOf(
+                                        "ownerId" to uid,
+                                        "mimeType" to audio.mimeType,
+                                        "base64Data" to chunk.base64,
+                                        "byteSize" to chunk.rawByteSize.toLong(),
+                                        "mediaVersion" to 1L,
+                                        "updatedAt" to FieldValue.serverTimestamp(),
+                                    )
+                                ).await()
+                            }
+                        }.awaitAll()
+                    }
+                    completed += batch.size
+                    onProgress("Uploading audio… $completed/$total")
+                }
+                mediaDocPath = "${basePath}${CHUNKED_MEDIA_MARKER}$total"
+            }
+            onMediaPathReady(mediaDocPath)
+
+            val msgDocId = "msg_${clientTempId.replace(Regex("[^a-zA-Z0-9_-]"), "")}".take(64)
+            val msgRef = db.collection("chats").document(chatId).collection("messages").document(msgDocId)
+            path = msgRef.path
+            val expiresAtTs = if (disappearingSeconds > 0L) {
+                Timestamp(Date(System.currentTimeMillis() + disappearingSeconds * 1000L))
+            } else {
+                null
+            }
+            val safeFileName = audio.fileName.trim().ifBlank { "Audio file" }.take(140)
+            val payload = buildMap<String, Any> {
+                put("chatId", chatId)
+                put("senderId", uid)
+                if (senderName.isNotBlank()) put("senderName", senderName.trim().take(60))
+                put("participantIds", participantIds)
+                put("text", safeFileName)
+                put("mediaDocPath", mediaDocPath)
+                put("mediaVersion", 1L)
+                put("messageType", "AUDIO")
+                if (audio.durationSec > 0) put("audioDurationSec", audio.durationSec.coerceIn(0, 3600).toLong())
+                if (replyToId.isNotBlank()) put("replyToId", replyToId.take(128))
+                if (replyToText.isNotBlank()) put("replyToText", replyToText.take(300))
+                if (replyToSenderName.isNotBlank()) put("replyToSenderName", replyToSenderName.take(60))
+                if (expiresAtTs != null) put("expiresAt", expiresAtTs)
+                put("clientTempId", clientTempId)
+                put("status", "sent")
+                put("createdAt", FieldValue.serverTimestamp())
+            }
+            msgRef.set(payload).await()
+
+            val preview = "🎵 $safeFileName".take(200)
+            path = "chats/$chatId"
+            val threadUpdates = buildMap<String, Any> {
+                put("lastMessageText", preview)
+                put("lastMessageSenderId", uid)
+                put("lastMessageStatus", "sent")
+                put("lastMessageAt", FieldValue.serverTimestamp())
+                put("typingUid", "")
+                if (effectiveIsGroup) {
+                    put("unreadBy", "")
+                    put("unreadUids", participantIds.filter { it != uid }.take(50))
+                } else {
+                    put("unreadBy", partnerUid)
+                }
+                put("unreadCount", FieldValue.increment(1))
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            db.collection("chats").document(chatId).update(threadUpdates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun markViewOnceOpened(chatId: String, messageId: String): Result<Unit> {
         if (chatId.isBlank() || messageId.isBlank() || messageId.startsWith("tmp_")) {
             return Result.success(Unit)

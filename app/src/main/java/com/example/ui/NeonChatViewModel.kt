@@ -1494,6 +1494,193 @@ class NeonChatViewModel(
         }
     }
 
+    fun sendMediaFromUri(
+        chat: ChatThread,
+        uri: Uri,
+        caption: String = "",
+        viewOnce: Boolean = false,
+        replyTo: ChatMessage? = null,
+        replyToSenderName: String = "",
+    ) {
+        val mime = runCatching { appContext.contentResolver.getType(uri).orEmpty() }.getOrDefault("")
+        when {
+            mime.startsWith("video/") -> sendVideoMessage(
+                chat = chat,
+                videoUri = uri,
+                caption = caption,
+                viewOnce = viewOnce,
+                replyTo = replyTo,
+                replyToSenderName = replyToSenderName,
+            )
+            mime.startsWith("audio/") -> sendAudioFileMessage(
+                chat = chat,
+                audioUri = uri,
+                replyTo = replyTo,
+                replyToSenderName = replyToSenderName,
+            )
+            else -> sendMessage(
+                chat = chat,
+                text = caption,
+                imageUri = uri,
+                viewOnce = viewOnce,
+                replyTo = replyTo,
+                replyToSenderName = replyToSenderName,
+            )
+        }
+    }
+
+    fun sendVideoMessage(
+        chat: ChatThread,
+        videoUri: Uri,
+        caption: String = "",
+        viewOnce: Boolean = false,
+        replyTo: ChatMessage? = null,
+        replyToSenderName: String = "",
+    ) {
+        if (_bannedState.value != null && !isAdmin) {
+            _toastEvents.tryEmit("Cannot send: account is banned or signed out.")
+            return
+        }
+        val partnerUid = if (chat.isGroup) "" else chat.partnerUid(currentUserId)
+        if (chat.isGroup) {
+            if (!chat.allowMembersSendMessages && !chat.isAdmin(currentUserId)) {
+                _toastEvents.tryEmit("Only admins can send messages in this group.")
+                return
+            }
+        } else {
+            val guard = guardOutgoingAction("media", currentUserId, partnerUid, blockedByMap.value) { Unit }
+            if (guard is OutgoingActionResult.Blocked) {
+                _toastEvents.tryEmit(guard.reason)
+                return
+            }
+            if (partnerUid in iBlockedUids.value) {
+                _toastEvents.tryEmit("Blocked: message, photo, video, or audio cannot go through")
+                return
+            }
+        }
+        val tempId = "tmp_vid_${UUID.randomUUID().toString().take(10)}"
+        val liveSenderName = (myProfileState.value as? UiState.Success)?.data?.displayName?.ifBlank { initialDisplayName }
+            ?: initialDisplayName
+        val replyId = replyTo?.id.orEmpty()
+        val replySnippet = replyTo?.let {
+            when {
+                it.deleted -> "Deleted message"
+                it.viewOnce -> "① 1-Seen message"
+                it.messageType == "IMAGE" && it.text.isBlank() -> "Photo"
+                it.messageType == "VIDEO" && it.text.isBlank() -> "🎥 Video"
+                it.messageType == "AUDIO" -> "🎵 ${it.text}"
+                else -> it.text.take(120)
+            }
+        }.orEmpty()
+        viewModelScope.launch {
+            _uploadProgress.value = "Preparing video…"
+            val durationSec = com.example.data.ChatMediaHelper.extractDurationSec(appContext, videoUri)
+            val prepRes = ImageCompressor.prepareStoryVideo(appContext, videoUri)
+            if (prepRes.isFailure) {
+                _uploadProgress.value = null
+                _toastEvents.tryEmit(prepRes.exceptionOrNull()?.message ?: "Could not prepare video.")
+                return@launch
+            }
+            val prepared = prepRes.getOrThrow()
+            val res = repository.sendVideoMessage(
+                chatId = chat.id,
+                participantIds = chat.participantIds,
+                clientTempId = tempId,
+                senderName = liveSenderName,
+                caption = caption,
+                video = prepared,
+                durationSec = durationSec,
+                viewOnce = viewOnce,
+                replyToId = replyId,
+                replyToText = replySnippet,
+                replyToSenderName = replyToSenderName,
+                isGroup = chat.isGroup,
+                disappearingSeconds = chat.disappearingSeconds,
+                onProgress = { label -> _uploadProgress.value = label },
+                onMediaPathReady = { path ->
+                    com.example.data.MediaCache.cacheVideoBytes(appContext, path, 1L, 0L, prepared.bytes)
+                },
+            )
+            _uploadProgress.value = null
+            res.onFailure { err ->
+                _toastEvents.tryEmit(extractFirestoreMessage(err, "Failed to send video."))
+            }
+        }
+    }
+
+    fun sendAudioFileMessage(
+        chat: ChatThread,
+        audioUri: Uri,
+        replyTo: ChatMessage? = null,
+        replyToSenderName: String = "",
+    ) {
+        if (_bannedState.value != null && !isAdmin) {
+            _toastEvents.tryEmit("Cannot send: account is banned or signed out.")
+            return
+        }
+        val partnerUid = if (chat.isGroup) "" else chat.partnerUid(currentUserId)
+        if (chat.isGroup) {
+            if (!chat.allowMembersSendMessages && !chat.isAdmin(currentUserId)) {
+                _toastEvents.tryEmit("Only admins can send messages in this group.")
+                return
+            }
+        } else {
+            val guard = guardOutgoingAction("voice", currentUserId, partnerUid, blockedByMap.value) { Unit }
+            if (guard is OutgoingActionResult.Blocked) {
+                _toastEvents.tryEmit(guard.reason)
+                return
+            }
+            if (partnerUid in iBlockedUids.value) {
+                _toastEvents.tryEmit("Blocked: message, photo, video, or audio cannot go through")
+                return
+            }
+        }
+        val tempId = "tmp_aud_${UUID.randomUUID().toString().take(10)}"
+        val liveSenderName = (myProfileState.value as? UiState.Success)?.data?.displayName?.ifBlank { initialDisplayName }
+            ?: initialDisplayName
+        val replyId = replyTo?.id.orEmpty()
+        val replySnippet = replyTo?.let {
+            when {
+                it.deleted -> "Deleted message"
+                it.viewOnce -> "① 1-Seen message"
+                it.messageType == "IMAGE" && it.text.isBlank() -> "Photo"
+                it.messageType == "VIDEO" && it.text.isBlank() -> "🎥 Video"
+                it.messageType == "AUDIO" -> "🎵 ${it.text}"
+                else -> it.text.take(120)
+            }
+        }.orEmpty()
+        viewModelScope.launch {
+            _uploadProgress.value = "Preparing audio…"
+            val prepRes = com.example.data.ChatMediaHelper.prepareAudioUri(appContext, audioUri)
+            if (prepRes.isFailure) {
+                _uploadProgress.value = null
+                _toastEvents.tryEmit(prepRes.exceptionOrNull()?.message ?: "Could not prepare audio file.")
+                return@launch
+            }
+            val prepared = prepRes.getOrThrow()
+            val res = repository.sendAudioMessage(
+                chatId = chat.id,
+                participantIds = chat.participantIds,
+                clientTempId = tempId,
+                senderName = liveSenderName,
+                audio = prepared,
+                replyToId = replyId,
+                replyToText = replySnippet,
+                replyToSenderName = replyToSenderName,
+                isGroup = chat.isGroup,
+                disappearingSeconds = chat.disappearingSeconds,
+                onProgress = { label -> _uploadProgress.value = label },
+                onMediaPathReady = { path ->
+                    com.example.data.MediaCache.cacheAudioBytes(appContext, path, 1L, 0L, prepared.bytes)
+                },
+            )
+            _uploadProgress.value = null
+            res.onFailure { err ->
+                _toastEvents.tryEmit(extractFirestoreMessage(err, "Failed to send audio file."))
+            }
+        }
+    }
+
     fun markViewOnceOpened(chatId: String, message: ChatMessage) {
         // Sender can replay unlimited times; never mark as opened or delete sender's cache
         if (message.senderId == currentUserId) return

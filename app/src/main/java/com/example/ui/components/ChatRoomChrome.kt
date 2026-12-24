@@ -162,12 +162,19 @@ fun ViewOnceToggleButton(
 @Composable
 fun SendPhotoConfirmChip(
     photoUri: android.net.Uri,
+    mediaKind: String = "IMAGE",
+    fileName: String = "",
     viewOnce: Boolean,
     onToggleViewOnce: () -> Unit,
     onConfirmSend: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val label = when (mediaKind) {
+        "VIDEO" -> if (viewOnce) "Send 1-Seen video?" else "Send video?"
+        "AUDIO" -> "Send ${fileName.ifBlank { "audio" }.take(20)}?"
+        else -> if (viewOnce) "Send 1-Seen photo?" else "Send photo?"
+    }
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -180,28 +187,61 @@ fun SendPhotoConfirmChip(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         ) {
-            AsyncImage(
-                model = photoUri,
-                contentDescription = "Selected photo preview",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(8.dp)),
-            )
+            when (mediaKind) {
+                "VIDEO" -> Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF1E293B)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = "Selected video",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                "AUDIO" -> Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(WhatsAppGreenSoft),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.GraphicEq,
+                        contentDescription = "Selected audio",
+                        tint = WhatsAppGreenDeep,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                else -> AsyncImage(
+                    model = photoUri,
+                    contentDescription = "Selected photo preview",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(8.dp)),
+                )
+            }
             Spacer(modifier = Modifier.width(10.dp))
             Text(
-                text = if (viewOnce) "Send 1-Seen photo?" else "Send photo?",
+                text = label,
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = if (viewOnce) WhatsAppGreen else MaterialTheme.colorScheme.onSurface,
+                color = if (viewOnce && mediaKind != "AUDIO") WhatsAppGreen else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
             )
-            Spacer(modifier = Modifier.width(4.dp))
-            ViewOnceToggleButton(
-                active = viewOnce,
-                onToggle = onToggleViewOnce,
-                testTag = "photo_view_once_toggle",
-            )
+            if (mediaKind != "AUDIO") {
+                Spacer(modifier = Modifier.width(4.dp))
+                ViewOnceToggleButton(
+                    active = viewOnce,
+                    onToggle = onToggleViewOnce,
+                    testTag = "photo_view_once_toggle",
+                )
+            }
             IconButton(onClick = onDismiss) {
-                Icon(Icons.Filled.Close, contentDescription = "Dismiss photo", modifier = Modifier.size(18.dp))
+                Icon(Icons.Filled.Close, contentDescription = "Dismiss media", modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -386,6 +426,7 @@ fun ViewOnceMessageChip(
     val durText = "%d:%02d".format(durationSec / 60, durationSec % 60)
     val typeLabel = when (messageType) {
         "VOICE" -> "Voice ($durText)"
+        "VIDEO" -> if (durationSec > 0) "Video ($durText)" else "Video"
         "IMAGE" -> "Photo"
         else -> "Message"
     }

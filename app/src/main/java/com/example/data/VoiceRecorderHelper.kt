@@ -160,6 +160,44 @@ object VoicePlayerHelper {
         }
     }
 
+    suspend fun togglePlayAudioFile(
+        context: Context,
+        db: FirebaseFirestore,
+        mediaDocPath: String,
+        mediaVersion: Long,
+        updatedAtMillis: Long,
+        onComplete: () -> Unit,
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (activeKey == mediaDocPath && activePlayer?.isPlaying == true) {
+                stop()
+                return@runCatching false
+            }
+            stop()
+            val file = MediaCache.loadAudioFile(
+                context = context,
+                db = db,
+                docPath = mediaDocPath,
+                mediaVersion = mediaVersion,
+                updatedAtMillis = updatedAtMillis,
+            ) ?: error("Audio clip unavailable.")
+            withContext(Dispatchers.Main) {
+                val mp = MediaPlayer().apply {
+                    setDataSource(file.absolutePath)
+                    setOnCompletionListener {
+                        stop()
+                        onComplete()
+                    }
+                    prepare()
+                    start()
+                }
+                activePlayer = mp
+                activeKey = mediaDocPath
+            }
+            true
+        }
+    }
+
     fun deleteCached(context: Context, mediaDocPath: String) {
         if (mediaDocPath.isBlank()) return
         runCatching {

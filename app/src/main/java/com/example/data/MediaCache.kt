@@ -231,6 +231,69 @@ object MediaCache {
         }
     }
 
+    fun cacheAudioBytes(
+        context: Context,
+        docPath: String,
+        mediaVersion: Long,
+        updatedAtMillis: Long,
+        bytes: ByteArray,
+        extension: String = "m4a",
+    ): File? {
+        if (docPath.isBlank() || bytes.size <= 32) return null
+        return try {
+            val cacheKey = buildMediaCacheKey(docPath, mediaVersion, updatedAtMillis)
+            val outFile = audioDiskFile(context, cacheKey, extension)
+            writeBytesAtomically(outFile, bytes)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun loadAudioFile(
+        context: Context,
+        db: FirebaseFirestore,
+        docPath: String,
+        mediaVersion: Long,
+        updatedAtMillis: Long,
+        extension: String = "m4a",
+    ): File? = withContext(Dispatchers.IO) {
+        if (docPath.isBlank()) return@withContext null
+        val cacheKey = buildMediaCacheKey(docPath, mediaVersion, updatedAtMillis)
+        val outFile = audioDiskFile(context, cacheKey, extension)
+        val fallbackFile = audioDiskFile(context, buildMediaCacheKey(docPath, mediaVersion, 0L), extension)
+        if (isUsableCachedVideo(outFile)) return@withContext outFile
+        if (isUsableCachedVideo(fallbackFile)) return@withContext fallbackFile
+
+        return@withContext try {
+            val chunkMatch = chunkedPathRegex.matchEntire(docPath)
+            val bytes: ByteArray = if (chunkMatch != null) {
+                val basePath = chunkMatch.groupValues[1]
+                val chunkCount = chunkMatch.groupValues[2].toIntOrNull() ?: return@withContext null
+                if (chunkCount <= 0) return@withContext null
+                val combined = ByteArrayOutputStream()
+                val indices = (0 until chunkCount).toList()
+                for (batch in indices.chunked(4)) {
+                    val decodedBatch = coroutineScope {
+                        batch.map { idx ->
+                            async { fetchBase64DocWithRetry(db, "${basePath}_$idx") }
+                        }.awaitAll()
+                    }
+                    for (part in decodedBatch) {
+                        if (part == null) return@withContext null
+                        combined.write(part)
+                    }
+                }
+                combined.toByteArray()
+            } else {
+                fetchBase64DocWithRetry(db, docPath) ?: return@withContext null
+            }
+            if (bytes.size <= 32) return@withContext null
+            writeBytesAtomically(outFile, bytes)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun isUsableCachedVideo(file: File): Boolean =
         file.exists() && file.isFile && file.length() > 32L && file.canRead()
 
@@ -262,5 +325,12 @@ object MediaCache {
         val dir = File(context.cacheDir, "neon_media").apply { if (!exists()) mkdirs() }
         val safeName = cacheKey.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         return File(dir, "$safeName.mp4")
+    }
+
+    private fun audioDiskFile(context: Context, cacheKey: String, extension: String): File {
+        val dir = File(context.cacheDir, "neon_media").apply { if (!exists()) mkdirs() }
+        val safeName = cacheKey.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val safeExt = extension.replace(Regex("[^a-zA-Z0-9]"), "").ifBlank { "m4a" }
+        return File(dir, "$safeName.$safeExt")
     }
 }
