@@ -698,50 +698,50 @@ private fun NeonChatMainShell(
                 }
             }
 
-            // Snackbar host positioned above floating sky-blue gradient nav pill
+            // Snackbar host positioned above docked bottom navigation bar
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = if (showBottomBar && !useRail) 96.dp else 16.dp),
+                    .padding(bottom = if (showBottomBar && !useRail) 84.dp else 16.dp),
             )
 
-            // Floating Sky Blue gradient pill navigation bar
+            // Full-width docked bottom navigation bar with soft cool-gray tint & lifted thumb-reach padding
             if (showBottomBar && !useRail) {
-                val barShape = RoundedCornerShape(50.dp)
-                val barGradient = Brush.linearGradient(
-                    colors = listOf(Color(0xFF29B6F6), Color(0xFF0288D1)),
-                )
-                val activePillBg = Color(0xFFFFFFFF)
-                val activeContentColor = Color(0xFF0288D1)
-                val inactiveIconColor = Color(0xFFE1F5FE)
+                val barBg = Color(0xFFEFF2F6)
+                val barTopBorder = Color(0xFFDCE2E9)
+                val activePillBg = Color(0xFF0288D1)
+                val activeContentColor = Color(0xFFFFFFFF)
+                val inactiveIconColor = Color(0xFF1E293B)
                 val isCompactCount = tabs.size >= 5
 
-                Box(
+                Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(bottom = 20.dp)
-                        .fillMaxWidth(0.92f)
-                        .widthIn(max = 400.dp)
+                        .fillMaxWidth()
                         .shadow(
-                            elevation = 12.dp,
-                            shape = barShape,
-                            ambientColor = Color(0xFF0288D1).copy(alpha = 0.35f),
-                            spotColor = Color(0xFF0288D1).copy(alpha = 0.35f),
+                            elevation = 6.dp,
+                            shape = androidx.compose.ui.graphics.RectangleShape,
                             clip = false,
                         )
-                        .clip(barShape)
-                        .background(barGradient)
-                        .padding(
-                            horizontal = if (isCompactCount) 8.dp else 14.dp,
-                            vertical = 8.dp,
-                        ),
+                        .background(barBg)
+                        .navigationBarsPadding(),
                 ) {
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = barTopBorder,
+                    )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                start = if (isCompactCount) 6.dp else 12.dp,
+                                end = if (isCompactCount) 6.dp else 12.dp,
+                                top = 10.dp,
+                                bottom = 14.dp,
+                            ),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         tabs.forEach { tab ->
@@ -782,27 +782,20 @@ private fun PillNavItem(
 ) {
     val pillColor by animateColorAsState(
         targetValue = if (selected) activePillColor else Color.Transparent,
-        animationSpec = tween(durationMillis = 250),
+        animationSpec = tween(durationMillis = 220),
         label = "nav_pill_bg",
     )
     val contentColor by animateColorAsState(
         targetValue = if (selected) activeContentColor else inactiveIconColor,
-        animationSpec = tween(durationMillis = 250),
+        animationSpec = tween(durationMillis = 220),
         label = "nav_pill_content",
     )
-    val pillShape = RoundedCornerShape(30.dp)
+    val pillShape = RoundedCornerShape(24.dp)
 
     Box(
         modifier = Modifier
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .height(48.dp)
-            .shadow(
-                elevation = if (selected) 4.dp else 0.dp,
-                shape = pillShape,
-                ambientColor = Color.Black.copy(alpha = 0.12f),
-                spotColor = Color.Black.copy(alpha = 0.12f),
-                clip = false,
-            )
             .clip(pillShape)
             .background(pillColor)
             .clickable(onClick = onClick)
@@ -814,8 +807,8 @@ private fun PillNavItem(
             )
             .padding(
                 horizontal = when {
-                    selected && compact -> 10.dp
-                    selected -> 16.dp
+                    selected && compact -> 12.dp
+                    selected -> 18.dp
                     compact -> 8.dp
                     else -> 12.dp
                 },
