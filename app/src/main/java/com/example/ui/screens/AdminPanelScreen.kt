@@ -1,9 +1,15 @@
 package com.example.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,6 +69,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -134,16 +142,29 @@ fun AdminPanelScreen(
     val uploadProgress by viewModel.uploadProgress.collectAsStateWithLifecycle()
 
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.4f
-    val pageBg = if (isDark) MaterialTheme.colorScheme.background else Color(0xFFF8FAFC)
+    val pageBg = if (isDark) MaterialTheme.colorScheme.background else Color(0xFFEEF3F8)
 
     var selectedTab by remember { mutableStateOf(AdminFilterTab.USERS) }
     var searchQuery by remember { mutableStateOf("") }
+    var isSearchExpanded by remember { mutableStateOf(false) }
+    val searchFocusRequester = remember { FocusRequester() }
     var addUsernameInput by remember { mutableStateOf("") }
     var isLookingUpUsername by remember { mutableStateOf(false) }
     var lookupFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var selectedUserForAction by remember { mutableStateOf<UserProfile?>(null) }
     var selectedReportForAction by remember { mutableStateOf<AdminReport?>(null) }
     var showResolvedReports by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = isSearchExpanded) {
+        searchQuery = ""
+        isSearchExpanded = false
+    }
+
+    LaunchedEffect(isSearchExpanded) {
+        if (isSearchExpanded) {
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (!isProfilesSynced || liveProfiles.isEmpty()) {
@@ -175,6 +196,7 @@ fun AdminPanelScreen(
         else base.filter {
             it.displayName.lowercase().contains(q) ||
                 it.usernameLower.contains(q) ||
+                it.username.lowercase().contains(q) ||
                 it.resolvedUid.lowercase().contains(q) ||
                 (it.isBanned && "banned".contains(q))
         }
@@ -213,18 +235,18 @@ fun AdminPanelScreen(
             .fillMaxSize()
             .background(pageBg),
     ) {
-        // Sky-Blue Header matching HTML design
+        // Sky-Blue Header matching screenshot exactly
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Brush.linearGradient(listOf(SkyHeaderStart, SkyHeaderMid, SkyHeaderEnd)))
+                .background(Brush.verticalGradient(listOf(SkyHeaderStart, SkyHeaderMid, SkyHeaderEnd)))
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 16.dp),
         ) {
             Column {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Row(
@@ -233,6 +255,7 @@ fun AdminPanelScreen(
                     ) {
                         Box(
                             modifier = Modifier
+                                .padding(top = 2.dp)
                                 .size(46.dp)
                                 .clip(CircleShape)
                                 .background(Color.White.copy(alpha = 0.22f)),
@@ -250,13 +273,13 @@ fun AdminPanelScreen(
                             Text(
                                 text = "Admin Moderation\nAlerts",
                                 color = Color.White,
-                                fontSize = 19.sp,
+                                fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold,
-                                lineHeight = 23.sp,
+                                lineHeight = 22.sp,
                             )
-                            Spacer(modifier = Modifier.height(5.dp))
+                            Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "✓ Admin Mode Active (Email Hidden)",
+                                text = "✓ Admin Mode Active...",
                                 color = Color.White.copy(alpha = 0.95f),
                                 fontSize = 12.sp,
                                 maxLines = 1,
@@ -269,13 +292,13 @@ fun AdminPanelScreen(
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = Color.White.copy(alpha = 0.22f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.48f)),
                             modifier = Modifier
                                 .clickable { viewModel.refreshUsersDirectory() }
                                 .testTag("admin_live_sync_pill"),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -288,20 +311,122 @@ fun AdminPanelScreen(
                                 Text(
                                     text = syncLabel,
                                     color = Color.White,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                 )
                             }
                         }
                         IconButton(
-                            onClick = onClose,
-                            modifier = Modifier.testTag("admin_close_button"),
+                            onClick = {
+                                if (isSearchExpanded) {
+                                    searchQuery = ""
+                                    isSearchExpanded = false
+                                } else {
+                                    isSearchExpanded = true
+                                }
+                            },
+                            modifier = Modifier.testTag("admin_header_search_button"),
+                        ) {
+                            Icon(
+                                imageVector = if (isSearchExpanded) Icons.Filled.Close else Icons.Filled.Search,
+                                contentDescription = if (isSearchExpanded) "Close search" else "Search users",
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Toggleable inline live search bar inside the blue header
+                AnimatedVisibility(
+                    visible = isSearchExpanded,
+                    enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
+                    exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Top),
+                ) {
+                    val activeBaseCount = when (selectedTab) {
+                        AdminFilterTab.PENDING -> if (showResolvedReports) allReports.size else pendingReports.size
+                        AdminFilterTab.BANNED -> bannedUsers.size
+                        else -> allUsers.size
+                    }
+                    val activeMatchCount = if (selectedTab == AdminFilterTab.PENDING) filteredReports.size else filteredUsers.size
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp, end = 6.dp)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White)
+                            .padding(start = 12.dp, end = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = null,
+                            tint = SkyHeaderStart,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = if (selectedTab == AdminFilterTab.PENDING) {
+                                        "Search alerts, @handle, or user ID..."
+                                    } else {
+                                        "Search name, @handle, or user ID..."
+                                    },
+                                    color = Color(0xFF64748B),
+                                    fontSize = 13.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    color = Color(0xFF0F172A),
+                                    fontSize = 14.sp,
+                                ),
+                                cursorBrush = SolidColor(SkyHeaderStart),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(searchFocusRequester)
+                                    .testTag("admin_search_input"),
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = SkyBadgeBg,
+                            modifier = Modifier
+                                .padding(horizontal = 4.dp)
+                                .testTag("admin_search_count"),
+                        ) {
+                            Text(
+                                text = "$activeMatchCount/$activeBaseCount",
+                                color = SkyBadgeFg,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                searchQuery = ""
+                                isSearchExpanded = false
+                            },
+                            modifier = Modifier.testTag("admin_search_close_button"),
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Close,
-                                contentDescription = "Close admin panel",
-                                tint = Color.White,
+                                contentDescription = "Clear and close search",
+                                tint = Color(0xFF475569),
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     }
@@ -309,9 +434,11 @@ fun AdminPanelScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // 3 Stat Cards
+                // 3 Stat Cards (Pending, Banned, Users)
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     AdminStatCard(
@@ -349,54 +476,8 @@ fun AdminPanelScreen(
             )
         }
 
-        // Scrollable Filter Tabs
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            AdminPillTab(
-                label = "Pending (${pendingReports.size})",
-                selected = selectedTab == AdminFilterTab.PENDING,
-                onClick = { selectedTab = AdminFilterTab.PENDING },
-                tag = "admin_tab_pending",
-            )
-            AdminPillTab(
-                label = "Banned (${bannedUsers.size})",
-                selected = selectedTab == AdminFilterTab.BANNED,
-                onClick = { selectedTab = AdminFilterTab.BANNED },
-                tag = "admin_tab_banned",
-            )
-            AdminPillTab(
-                label = "Users (${allUsers.size})",
-                selected = selectedTab == AdminFilterTab.USERS,
-                onClick = { selectedTab = AdminFilterTab.USERS },
-                tag = "admin_tab_users",
-            )
-            AdminPillTab(
-                label = "Banner",
-                selected = selectedTab == AdminFilterTab.BANNER,
-                onClick = { selectedTab = AdminFilterTab.BANNER },
-                tag = "admin_tab_banner",
-            )
-            AdminPillTab(
-                label = "Notices",
-                selected = selectedTab == AdminFilterTab.NOTICES,
-                onClick = { selectedTab = AdminFilterTab.NOTICES },
-                tag = "admin_tab_notices",
-            )
-        }
-
         when (selectedTab) {
             AdminFilterTab.PENDING -> {
-                AdminSearchBar(
-                    query = searchQuery,
-                    onQueryChange = { searchQuery = it },
-                    placeholder = "Search pending alerts or @username...",
-                    isDark = isDark,
-                )
                 AdminPendingTab(
                     viewModel = viewModel,
                     reports = filteredReports,
@@ -409,60 +490,12 @@ fun AdminPanelScreen(
                 )
             }
             AdminFilterTab.BANNED, AdminFilterTab.USERS -> {
-                Column(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    AdminSearchBar(
-                        query = searchQuery,
-                        onQueryChange = { searchQuery = it },
-                        placeholder = "Search name or @username...",
-                        isDark = isDark,
-                        horizontalPadding = 0.dp,
-                    )
-                    AdminAddByUsernameRow(
-                        value = addUsernameInput,
-                        onValueChange = {
-                            addUsernameInput = it
-                            lookupFeedback = null
-                        },
-                        busy = isLookingUpUsername,
-                        isDark = isDark,
-                        onAddClick = {
-                            if (isLookingUpUsername) return@AdminAddByUsernameRow
-                            isLookingUpUsername = true
-                            lookupFeedback = null
-                            viewModel.lookupAdminUserByUsername(
-                                rawUsername = addUsernameInput,
-                                onFound = { found ->
-                                    isLookingUpUsername = false
-                                    addUsernameInput = ""
-                                    selectedUserForAction = found
-                                },
-                                onStatus = { isError, msg ->
-                                    isLookingUpUsername = false
-                                    lookupFeedback = isError to msg
-                                },
-                            )
-                        },
-                    )
-                    lookupFeedback?.let { (isErr, msg) ->
-                        Text(
-                            text = msg,
-                            fontSize = 12.5.sp,
-                            color = if (isErr) DangerRed else SkyPrimaryBlue,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(2.dp))
-                }
-
                 AdminUsersList(
                     viewModel = viewModel,
                     users = filteredUsers,
                     reportSummaries = userReportSummaries,
                     isBannedTab = selectedTab == AdminFilterTab.BANNED,
+                    searchQuery = q,
                     syncError = profileSyncError,
                     onRetrySync = { viewModel.refreshUsersDirectory() },
                     onSelectUser = { selectedUserForAction = it },
@@ -785,27 +818,28 @@ private fun AdminStatCard(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = Color.White.copy(alpha = if (active) 0.28f else 0.16f),
         border = BorderStroke(
-            width = if (active) 1.5.dp else 1.dp,
-            color = if (active) Color.White else Color.White.copy(alpha = 0.30f),
+            width = if (active) 2.dp else 1.dp,
+            color = if (active) Color.White else Color.White.copy(alpha = 0.34f),
         ),
         modifier = modifier.clickable(onClick = onClick),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp)) {
             Text(
                 text = count.toString(),
                 color = Color.White,
-                fontSize = 21.sp,
+                fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
-                lineHeight = 24.sp,
+                lineHeight = 25.sp,
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = label,
-                color = Color.White.copy(alpha = 0.92f),
-                fontSize = 12.sp,
+                color = Color.White.copy(alpha = 0.94f),
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
             )
         }
@@ -1036,6 +1070,7 @@ private fun AdminUsersList(
     users: List<UserProfile>,
     reportSummaries: Map<String, com.example.data.UserReportSummary> = emptyMap(),
     isBannedTab: Boolean,
+    searchQuery: String = "",
     syncError: String?,
     onRetrySync: () -> Unit,
     onSelectUser: (UserProfile) -> Unit,
@@ -1043,10 +1078,11 @@ private fun AdminUsersList(
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.4f
     val cardBg = if (isDark) MaterialTheme.colorScheme.surfaceContainer else Color.White
     val borderColor = if (isDark) MaterialTheme.colorScheme.outlineVariant else Color(0xFFE2E8F0)
+    val nowMs = remember { System.currentTimeMillis() }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 108.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 108.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (syncError != null) {
@@ -1061,14 +1097,18 @@ private fun AdminUsersList(
         } else if (users.isEmpty()) {
             item {
                 AdminEmptyState(
-                    title = if (isBannedTab) "No Banned Users" else "No Users Found",
-                    subtitle = if (isBannedTab) {
-                        "No accounts are currently suspended."
-                    } else {
-                        "Search or add a registered NeonChat user by @username above."
+                    title = when {
+                        searchQuery.isNotBlank() -> "No Matching Users"
+                        isBannedTab -> "No Banned Users"
+                        else -> "No Users Found"
                     },
-                    actionLabel = "Refresh Live Sync",
-                    onAction = onRetrySync,
+                    subtitle = when {
+                        searchQuery.isNotBlank() -> "No users matched \"$searchQuery\" by name, @handle, or ID."
+                        isBannedTab -> "No accounts are currently suspended."
+                        else -> "Registered NeonChat users will sync here automatically."
+                    },
+                    actionLabel = if (searchQuery.isBlank()) "Refresh Live Sync" else null,
+                    onAction = if (searchQuery.isBlank()) onRetrySync else null,
                 )
             }
         } else {
@@ -1079,44 +1119,50 @@ private fun AdminUsersList(
                         user.banReason.contains("Auto-Banned", ignoreCase = true) ||
                         user.banReason.contains("Automatically banned", ignoreCase = true)
                     )
-                val pillBg = when {
-                    user.isBanned -> Color(0xFFFEE2E2)
-                    else -> SkyBadgeBg
-                }
-                val pillFg = when {
-                    user.isBanned -> Color(0xFF991B1B)
-                    else -> SkyBadgeFg
-                }
+                val lastSeenMs = user.lastSeen?.toDate()?.time ?: 0L
+                val isRecentlyActive = lastSeenMs == 0L || (nowMs - lastSeenMs) <= 24L * 60L * 60L * 1000L
                 val pillText = when {
                     isAutoBanned -> "AUTO-BANNED"
                     user.isBanned -> "BANNED"
                     user.online -> "ONLINE"
-                    else -> "ACTIVE"
+                    isRecentlyActive -> "ACTIVE"
+                    else -> "OFFLINE"
+                }
+                val pillBg = when (pillText) {
+                    "AUTO-BANNED", "BANNED" -> Color(0xFFFEE2E2)
+                    "OFFLINE" -> if (isDark) MaterialTheme.colorScheme.surfaceVariant else Color(0xFFF1F5F9)
+                    else -> SkyBadgeBg
+                }
+                val pillFg = when (pillText) {
+                    "AUTO-BANNED", "BANNED" -> Color(0xFF991B1B)
+                    "OFFLINE" -> if (isDark) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF475569)
+                    else -> SkyBadgeFg
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = cardBg,
                     border = BorderStroke(1.dp, borderColor),
+                    shadowElevation = if (isDark) 0.dp else 0.5.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onSelectUser(user) }
                         .testTag("admin_user_card_${user.resolvedUid}"),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 12.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         LiveUserAvatar(
                             db = viewModel.repository.db,
                             profile = user,
                             fallbackName = user.displayName,
-                            size = 44.dp,
-                            showOnlineDot = !user.isBanned,
+                            size = 48.dp,
+                            showOnlineDot = false,
                             viewerUid = viewModel.currentUserId,
                             isAdminViewer = true,
                         )
-                        Spacer(modifier = Modifier.width(12.dp))
+                        Spacer(modifier = Modifier.width(13.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1124,18 +1170,19 @@ private fun AdminUsersList(
                             ) {
                                 Text(
                                     text = user.displayName.ifBlank { user.username },
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (isDark) MaterialTheme.colorScheme.onSurface else Color(0xFF0F172A),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (user.verified) BlueTickBadge(size = 15.dp)
+                                if (user.verified) BlueTickBadge(size = 16.dp)
                             }
+                            Spacer(modifier = Modifier.height(1.dp))
                             Text(
                                 text = "@${user.username}",
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 13.5.sp,
+                                color = if (isDark) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF475569),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1161,7 +1208,7 @@ private fun AdminUsersList(
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = pillBg,
@@ -1169,9 +1216,10 @@ private fun AdminUsersList(
                             Text(
                                 text = pillText,
                                 color = pillFg,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 5.dp),
                             )
                         }
                     }
